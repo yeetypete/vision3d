@@ -18,6 +18,9 @@ from vision3d.tensors import (
 
 from ._registry import _get_kernel, register_kernel
 
+# Tolerate float32 noise in matrix entries of a pure Z rotation.
+_Z_ROTATION_ATOL = 1e-6
+
 # Axis indices for flip
 AXIS_INDEX = {"x": 0, "y": 1, "z": 2}
 
@@ -450,11 +453,11 @@ def _is_z_rotation(rotation_matrix: Tensor) -> bool:
         True if the rotation is purely around Z.
     """
     return (
-        abs(rotation_matrix[2, 0].item()) < 1e-6
-        and abs(rotation_matrix[2, 1].item()) < 1e-6
-        and abs(rotation_matrix[0, 2].item()) < 1e-6
-        and abs(rotation_matrix[1, 2].item()) < 1e-6
-        and abs(rotation_matrix[2, 2].item() - 1.0) < 1e-6
+        abs(rotation_matrix[2, 0].item()) < _Z_ROTATION_ATOL
+        and abs(rotation_matrix[2, 1].item()) < _Z_ROTATION_ATOL
+        and abs(rotation_matrix[0, 2].item()) < _Z_ROTATION_ATOL
+        and abs(rotation_matrix[1, 2].item()) < _Z_ROTATION_ATOL
+        and abs(rotation_matrix[2, 2].item() - 1.0) < _Z_ROTATION_ATOL
     )
 
 
