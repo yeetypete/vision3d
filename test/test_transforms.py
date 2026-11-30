@@ -711,15 +711,25 @@ class TestRotate3DBoundingBoxesKernel:
             format=format,
             rotation_matrix=R.T,
         )
-        torch.testing.assert_close(roundtripped, raw, atol=1e-5, rtol=1e-5)
+        # XYZLWHYPR can come back as different angles for the same rotation.
+        torch.testing.assert_close(
+            box3d_corners(roundtripped, format),
+            box3d_corners(raw, format),
+            atol=1e-5,
+            rtol=1e-5,
+        )
 
     @pytest.mark.parametrize(
         "axis", [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 1.0, 1.0)]
     )
-    def test_xyzlwhq_rotates_corners(self, axis: tuple[float, float, float]) -> None:
+    @pytest.mark.parametrize(
+        "format", [BoundingBox3DFormat.XYZLWHYPR, BoundingBox3DFormat.XYZLWHQ]
+    )
+    def test_rotates_corners(
+        self, format: BoundingBox3DFormat, axis: tuple[float, float, float]
+    ) -> None:
         from vision3d.transforms.functional._geometry import _rotation_matrix
 
-        format = BoundingBox3DFormat.XYZLWHQ
         boxes = make_bounding_boxes_3d(format=format, num_boxes=5, dtype=torch.float64)
         R = _rotation_matrix(torch.tensor(axis, dtype=torch.float64), 0.5)
         rotated = rotate_3d_bounding_boxes(boxes, format=format, rotation_matrix=R)

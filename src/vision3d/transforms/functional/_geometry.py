@@ -9,8 +9,10 @@ from torchvision.transforms.v2.functional import register_kernel as _register_ke
 from torchvision.tv_tensors import TVTensor
 
 from vision3d.ops._rotation import (
+    _euler_to_quaternion,
     _quaternion_canonical,
     _quaternion_multiply,
+    _quaternion_to_euler,
     _rotation_matrix_to_quaternion,
 )
 from vision3d.tensors import (
@@ -393,7 +395,8 @@ def rotate_3d_bounding_boxes(
     Only rotated formats are supported:
 
     - ``XYZLWHY``: only Z-axis rotations (pure yaw).
-    - ``XYZLWHYPR``: arbitrary rotations.
+    - ``XYZLWHYPR``: arbitrary rotations, returned with pitch in
+      ``[-pi/2, pi/2]``.
     - ``XYZLWHQ``: arbitrary rotations, returned as canonical quaternions.
 
     Axis-aligned formats (``XYZXYZ``, ``XYZLWH``) cannot represent rotation
@@ -428,21 +431,9 @@ def rotate_3d_bounding_boxes(
         )
         boxes[..., 6] += yaw_delta
     elif format is BoundingBox3DFormat.XYZLWHYPR:
-        yaw_delta = math.atan2(
-            rotation_matrix[1, 0].item(), rotation_matrix[0, 0].item()
-        )
-        pitch_delta = math.atan2(
-            -rotation_matrix[2, 0].item(),
-            math.sqrt(
-                rotation_matrix[2, 1].item() ** 2 + rotation_matrix[2, 2].item() ** 2
-            ),
-        )
-        roll_delta = math.atan2(
-            rotation_matrix[2, 1].item(), rotation_matrix[2, 2].item()
-        )
-        boxes[..., 6] += yaw_delta
-        boxes[..., 7] += pitch_delta
-        boxes[..., 8] += roll_delta
+        q_rot = _rotation_matrix_to_quaternion(rotation_matrix.to(boxes))
+        q = _quaternion_multiply(q_rot, _euler_to_quaternion(boxes[..., 6:9]))
+        boxes[..., 6:9] = _quaternion_to_euler(q)
     elif format is BoundingBox3DFormat.XYZLWHQ:
         q_rot = _rotation_matrix_to_quaternion(rotation_matrix.to(boxes))
         boxes[..., 6:10] = _quaternion_canonical(
