@@ -8,6 +8,8 @@ from torchvision.transforms.v2 import functional as _F
 from torchvision.transforms.v2.functional import register_kernel as _register_kernel
 from torchvision.tv_tensors import TVTensor
 
+from vision3d.ops import extract_box3d_params
+from vision3d.ops._rotation import _rotation_matrix_to_euler
 from vision3d.tensors import (
     BoundingBox3DFormat,
     BoundingBoxes3D,
@@ -403,31 +405,21 @@ def rotate_3d_bounding_boxes(
     boxes = boxes.clone()
     boxes[..., :3] = boxes[..., :3] @ rotation_matrix.to(boxes).T
 
-    if format is BoundingBox3DFormat.XYZLWHY:
-        # Only pure Z-axis rotation is valid for yaw-only boxes
-        if not _is_z_rotation(rotation_matrix):
-            msg = "XYZLWHY only supports Z-axis rotation."
-            raise ValueError(msg)
+    if _is_z_rotation(rotation_matrix):
+        # A Z rotation only adds to yaw, leaving pitch and roll untouched.
         yaw_delta = math.atan2(
             rotation_matrix[1, 0].item(), rotation_matrix[0, 0].item()
         )
         boxes[..., 6] += yaw_delta
-    elif format is BoundingBox3DFormat.XYZLWHYPR:
-        yaw_delta = math.atan2(
-            rotation_matrix[1, 0].item(), rotation_matrix[0, 0].item()
-        )
-        pitch_delta = math.atan2(
-            -rotation_matrix[2, 0].item(),
-            math.sqrt(
-                rotation_matrix[2, 1].item() ** 2 + rotation_matrix[2, 2].item() ** 2
-            ),
-        )
-        roll_delta = math.atan2(
-            rotation_matrix[2, 1].item(), rotation_matrix[2, 2].item()
-        )
-        boxes[..., 6] += yaw_delta
-        boxes[..., 7] += pitch_delta
-        boxes[..., 8] += roll_delta
+    elif format is BoundingBox3DFormat.XYZLWHY:
+        msg = "XYZLWHY only supports Z-axis rotation."
+        raise ValueError(msg)
+    else:
+        flat = boxes.reshape(-1, boxes.shape[-1])
+        _, _, box_rotation = extract_box3d_params(flat, format)
+        rotated = rotation_matrix.to(boxes) @ box_rotation
+        flat[:, 6:9] = _rotation_matrix_to_euler(rotated)
+        boxes = flat.reshape(boxes.shape)
 
     return boxes
 

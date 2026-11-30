@@ -16,6 +16,7 @@ from common_utils import (
 from torchvision.tv_tensors import TVTensor
 
 import vision3d.tensors as _vision3d_tensors
+from vision3d.ops import box3d_corners
 from vision3d.tensors import (
     BoundingBox3DFormat,
     BoundingBoxes3D,
@@ -46,6 +47,7 @@ from vision3d.transforms.functional import (
     translate_3d_camera_extrinsics,
     translate_3d_point_cloud,
 )
+from vision3d.transforms.functional._geometry import _rotation_matrix
 
 ALL_FORMATS = list(BoundingBox3DFormat)
 ALL_AXES = ["x", "y", "z"]
@@ -649,8 +651,6 @@ class TestRotate3DBoundingBoxesKernel:
             )
 
     def test_xyzlwhy_non_z_rotation_raises(self) -> None:
-        from vision3d.transforms.functional._geometry import _rotation_matrix
-
         bbox = make_bounding_boxes_3d(format=BoundingBox3DFormat.XYZLWHY, num_boxes=2)
         R = _rotation_matrix(_x_axis(), 0.3)
         with pytest.raises(ValueError, match="Z-axis"):
@@ -690,6 +690,22 @@ class TestRotate3DBoundingBoxesKernel:
             rotation_matrix=R,
         )
         torch.testing.assert_close(bbox, original)
+
+    @pytest.mark.parametrize(
+        "axis", [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 1.0, 1.0)]
+    )
+    def test_xyzlwhypr_non_z_rotation_rotates_corners(
+        self, axis: tuple[float, float, float]
+    ) -> None:
+        format = BoundingBox3DFormat.XYZLWHYPR
+        boxes = torch.tensor(
+            [[1.0, 2.0, 0.5, 4.0, 2.0, 1.5, 0.3, 0.2, -0.1]], dtype=torch.float64
+        )
+        R = _rotation_matrix(torch.tensor(axis, dtype=torch.float64), 0.5)
+        rotated = rotate_3d_bounding_boxes(boxes, format=format, rotation_matrix=R)
+        torch.testing.assert_close(
+            box3d_corners(rotated, format), box3d_corners(boxes, format) @ R.T
+        )
 
     @pytest.mark.parametrize(
         "format",

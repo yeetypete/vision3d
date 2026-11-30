@@ -1,7 +1,9 @@
-"""Conversions between rotation matrices and unit quaternions."""
+"""Conversions between rotation matrices, unit quaternions, and Euler angles."""
 
 import torch
 from torch import Tensor
+
+_GIMBAL_LOCK_EPS = 1e-7
 
 
 def _quaternion_to_rotation_matrix(rotation_wxyz: Tensor) -> Tensor:
@@ -69,3 +71,25 @@ def _rotation_matrix_to_quaternion(rotation_matrix: Tensor) -> Tensor:
     best = candidates.diagonal(dim1=-2, dim2=-1).argmax(-1)
     q = torch.take_along_dim(candidates, best[..., None, None], dim=-2).squeeze(-2)
     return q / q.norm(dim=-1, keepdim=True)
+
+
+def _rotation_matrix_to_euler(rotation_matrix: Tensor) -> Tensor:
+    """Convert one or more rotation matrices to intrinsic Tait-Bryan ZY'X'' angles.
+
+    Follows the :class:`~vision3d.tensors.BoundingBox3DFormat` convention
+    ``R = Rz(yaw) @ Ry(pitch) @ Rx(roll)``.
+
+    Args:
+        rotation_matrix: Rotation matrices ``[..., 3, 3]``.
+
+    Returns:
+        Angles ``[..., 3]`` as ``(yaw, pitch, roll)`` in radians.
+    """
+    m00, m01, _, m10, m11, _, m20, m21, m22 = rotation_matrix.flatten(-2).unbind(-1)
+    cos_pitch = torch.hypot(m00, m10)
+    pitch = torch.atan2(-m20, cos_pitch)
+    # Set roll to zero at pitch = ±pi/2, where yaw and roll rotate about the same axis.
+    locked = cos_pitch < _GIMBAL_LOCK_EPS
+    yaw = torch.where(locked, torch.atan2(-m01, m11), torch.atan2(m10, m00))
+    roll = torch.where(locked, torch.zeros_like(m21), torch.atan2(m21, m22))
+    return torch.stack([yaw, pitch, roll], dim=-1)
