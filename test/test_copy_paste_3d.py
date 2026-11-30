@@ -417,11 +417,19 @@ class TestMixedFormats:
         for box in pasted:
             assert torch.isclose(box, source).all(dim=1).any()
 
-    def test_unsupported_conversion_raises(self) -> None:
+    def test_widens_stored_objects_to_sample_format(self) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         cp(*_make_lidar_batch(format=BoundingBox3DFormat.XYZLWHY))
-        with pytest.raises(NotImplementedError, match="XYZLWHY to XYZLWHYPR"):
-            cp(*_empty_scene(BoundingBox3DFormat.XYZLWHYPR))
+        _, out_targets = cp(*_empty_scene(BoundingBox3DFormat.XYZLWHQ))
+        pasted = out_targets[0]["boxes"]
+        assert pasted.format is BoundingBox3DFormat.XYZLWHQ
+        assert pasted.shape[0] > 0
+
+    def test_unsupported_conversion_raises(self) -> None:
+        cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
+        cp(*_make_lidar_batch(format=BoundingBox3DFormat.XYZLWHYPR))
+        with pytest.raises(NotImplementedError, match="XYZLWHYPR to XYZLWHY"):
+            cp(*_empty_scene(BoundingBox3DFormat.XYZLWHY))
 
 
 # Probability
