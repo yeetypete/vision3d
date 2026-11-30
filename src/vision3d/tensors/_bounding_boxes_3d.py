@@ -17,8 +17,9 @@ class BoundingBox3DFormat(Enum):
     * ``w`` (width) = extent along **Y** (lateral axis, ``dy``)
     * ``h`` (height) = extent along **Z** (vertical axis, ``dz``)
 
-    Rotation uses intrinsic Tait-Bryan ZY'X'' angles (yaw, pitch, roll)
-    in radians (-pi, +pi).
+    Euler angle formats use intrinsic Tait-Bryan ZY'X'' angles (yaw, pitch,
+    roll) in radians (-pi, +pi). ``XYZLWHQ`` stores the rotation as a unit
+    Hamilton quaternion with the scalar first.
 
     Available formats are:
 
@@ -30,18 +31,22 @@ class BoundingBox3DFormat(Enum):
       cx, cy, cz, l, w, h, yaw. 7 values.
     * ``XYZLWHYPR``: center, extents, and full Euler rotation;
       cx, cy, cz, l, w, h, yaw, pitch, roll. 9 values.
+    * ``XYZLWHQ``: center, extents, and quaternion rotation;
+      cx, cy, cz, l, w, h, qw, qx, qy, qz. 10 values.
     """
 
     XYZXYZ = "XYZXYZ"
     XYZLWH = "XYZLWH"
     XYZLWHY = "XYZLWHY"
     XYZLWHYPR = "XYZLWHYPR"
+    XYZLWHQ = "XYZLWHQ"
 
     @staticmethod
     def is_rotated(format: "BoundingBox3DFormat") -> bool:
-        return (
-            format == BoundingBox3DFormat.XYZLWHY
-            or format == BoundingBox3DFormat.XYZLWHYPR
+        return format in (
+            BoundingBox3DFormat.XYZLWHY,
+            BoundingBox3DFormat.XYZLWHYPR,
+            BoundingBox3DFormat.XYZLWHQ,
         )
 
 
@@ -50,9 +55,8 @@ class BoundingBoxes3D(TVTensor):
 
     Where ``N`` is the number of bounding boxes and ``K`` depends on the format:
     6 for axis-aligned (``XYZXYZ``, ``XYZLWH``), 7 for yaw-only (``XYZLWHY``),
-    or 9 for full 9-DOF (``XYZLWHYPR``).
-
-    Rotation angles are Euler angles in radians (-pi to +pi).
+    9 for full 9-DOF Euler angles (``XYZLWHYPR``), or 10 for full 9-DOF
+    quaternions (``XYZLWHQ``).
 
     Args:
         data: Any data that can be turned into a tensor with :func:`torch.as_tensor`.

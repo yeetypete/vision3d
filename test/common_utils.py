@@ -5,6 +5,7 @@ from typing import Any
 import torch
 from torch.utils._pytree import tree_flatten
 
+from vision3d.ops._rotation import _euler_to_quaternion, _quaternion_canonical
 from vision3d.tensors import (
     BoundingBox3DFormat,
     BoundingBoxes3D,
@@ -66,6 +67,10 @@ def make_bounding_boxes_3d(
         parts = (cx, cy, cz, w, h, d, yaw)
     elif format is BoundingBox3DFormat.XYZLWHYPR:
         parts = (cx, cy, cz, w, h, d, yaw, pitch, roll)
+    elif format is BoundingBox3DFormat.XYZLWHQ:
+        angles = torch.stack([yaw, pitch, roll], dim=-1)
+        q = _quaternion_canonical(_euler_to_quaternion(angles))
+        parts = (cx, cy, cz, w, h, d, *q.unbind(-1))
     else:
         raise ValueError(f"Format {format} is not supported")
 
@@ -182,6 +187,8 @@ def box_at(
         return [cx, cy, cz, 2.0, 2.0, 2.0, 0.0]
     if fmt == BoundingBox3DFormat.XYZLWHYPR:
         return [cx, cy, cz, 2.0, 2.0, 2.0, 0.0, 0.0, 0.0]
+    if fmt == BoundingBox3DFormat.XYZLWHQ:
+        return [cx, cy, cz, 2.0, 2.0, 2.0, 1.0, 0.0, 0.0, 0.0]
     raise ValueError(fmt)
 
 

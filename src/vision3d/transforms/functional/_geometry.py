@@ -8,6 +8,11 @@ from torchvision.transforms.v2 import functional as _F
 from torchvision.transforms.v2.functional import register_kernel as _register_kernel
 from torchvision.tv_tensors import TVTensor
 
+from vision3d.ops._rotation import (
+    _quaternion_canonical,
+    _quaternion_multiply,
+    _rotation_matrix_to_quaternion,
+)
 from vision3d.tensors import (
     BoundingBox3DFormat,
     BoundingBoxes3D,
@@ -29,6 +34,14 @@ _FLIP_NEGATE_YPR: dict[str, list[int]] = {
     "x": [6, 7],  # negate yaw (Z) and pitch (Y)
     "y": [6, 8],  # negate yaw (Z) and roll (X)
     "z": [7, 8],  # negate pitch (Y) and roll (X)
+}
+
+# Which quaternion components (qw at idx 6, qx, qy, qz at idx 7-9) to negate
+# for each flip axis.
+_FLIP_NEGATE_Q: dict[str, list[int]] = {
+    "x": [8, 9],  # negate qy and qz
+    "y": [7, 9],  # negate qx and qz
+    "z": [7, 8],  # negate qx and qy
 }
 
 
@@ -100,6 +113,7 @@ def flip_3d_bounding_boxes(
         BoundingBox3DFormat.XYZLWH,
         BoundingBox3DFormat.XYZLWHY,
         BoundingBox3DFormat.XYZLWHYPR,
+        BoundingBox3DFormat.XYZLWHQ,
     ):
         boxes[:, idx].neg_()
         if format is BoundingBox3DFormat.XYZLWHY:
@@ -108,6 +122,9 @@ def flip_3d_bounding_boxes(
         elif format is BoundingBox3DFormat.XYZLWHYPR:
             for angle_idx in _FLIP_NEGATE_YPR[axis]:
                 boxes[:, angle_idx].neg_()
+        elif format is BoundingBox3DFormat.XYZLWHQ:
+            for q_idx in _FLIP_NEGATE_Q[axis]:
+                boxes[:, q_idx].neg_()
 
     return boxes.reshape(shape)
 
@@ -258,7 +275,7 @@ def translate_3d_bounding_boxes(
         boxes[..., :3] += offset
         boxes[..., 3:6] += offset
     else:
-        # XYZLWH, XYZLWHY, XYZLWHYPR: first 3 are center
+        # The center-size formats store the center first.
         boxes[..., :3] += offset
 
     return boxes
@@ -377,6 +394,7 @@ def rotate_3d_bounding_boxes(
 
     - ``XYZLWHY``: only Z-axis rotations (pure yaw).
     - ``XYZLWHYPR``: arbitrary rotations.
+    - ``XYZLWHQ``: arbitrary rotations, returned as canonical quaternions.
 
     Axis-aligned formats (``XYZXYZ``, ``XYZLWH``) cannot represent rotation
     and will raise :class:`NotImplementedError`.
@@ -425,6 +443,11 @@ def rotate_3d_bounding_boxes(
         boxes[..., 6] += yaw_delta
         boxes[..., 7] += pitch_delta
         boxes[..., 8] += roll_delta
+    elif format is BoundingBox3DFormat.XYZLWHQ:
+        q_rot = _rotation_matrix_to_quaternion(rotation_matrix.to(boxes))
+        boxes[..., 6:10] = _quaternion_canonical(
+            _quaternion_multiply(q_rot, boxes[..., 6:10])
+        )
 
     return boxes
 
