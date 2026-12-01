@@ -17,6 +17,12 @@ from vision3d.tensors import (
 )
 from vision3d.transforms import Transform
 
+ALL_BOX_FORMATS = list(BoundingBox3DFormat)
+ROTATED_BOX_FORMATS = [f for f in ALL_BOX_FORMATS if BoundingBox3DFormat.is_rotated(f)]
+AXIS_ALIGNED_BOX_FORMATS = [
+    f for f in ALL_BOX_FORMATS if not BoundingBox3DFormat.is_rotated(f)
+]
+
 
 def make_bounding_boxes_3d(
     *,

@@ -42,6 +42,11 @@ class BoundingBox3DFormat(Enum):
     XYZLWHYPR = "XYZLWHYPR"
     XYZLWHQ = "XYZLWHQ"
 
+    @property
+    def num_values(self) -> int:
+        """Number of values per box (``K``) in this format."""
+        return _NUM_BOX_COLS[self]
+
     @staticmethod
     def is_rotated(format: "BoundingBox3DFormat") -> bool:
         return format in (
@@ -49,6 +54,16 @@ class BoundingBox3DFormat(Enum):
             BoundingBox3DFormat.XYZLWHYPR,
             BoundingBox3DFormat.XYZLWHQ,
         )
+
+
+# Values per box (``K``) for each format.
+_NUM_BOX_COLS = {
+    BoundingBox3DFormat.XYZXYZ: 6,
+    BoundingBox3DFormat.XYZLWH: 6,
+    BoundingBox3DFormat.XYZLWHY: 7,
+    BoundingBox3DFormat.XYZLWHYPR: 9,
+    BoundingBox3DFormat.XYZLWHQ: 10,
+}
 
 
 class BoundingBoxes3D(TVTensor):
@@ -93,14 +108,20 @@ class BoundingBoxes3D(TVTensor):
         format: BoundingBox3DFormat | str,
         check_dims: bool = True,
     ) -> Self:
+        if isinstance(format, str):
+            format = BoundingBox3DFormat[format.upper()]
+
         if check_dims:
             if tensor.ndim == 1:
                 tensor = tensor.unsqueeze(0)
             elif tensor.ndim != 2:
                 raise ValueError(f"Expected a 1D or 2D tensor, got {tensor.ndim}D")
 
-        if isinstance(format, str):
-            format = BoundingBox3DFormat[format.upper()]
+            if tensor.shape[-1] != format.num_values:
+                raise ValueError(
+                    f"Expected {format.num_values} values per box for format "
+                    f"{format.value}, got {tensor.shape[-1]}"
+                )
 
         bounding_boxes = tensor.as_subclass(cls)
         bounding_boxes.format = format
