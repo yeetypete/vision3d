@@ -419,7 +419,9 @@ def rotate_3d_bounding_boxes(
         raise NotImplementedError(msg)
 
     boxes = boxes.clone()
-    boxes[..., :3] = boxes[..., :3] @ rotation_matrix.to(boxes).T
+    rotation = rotation_matrix.to(boxes)
+    boxes[..., :3] = boxes[..., :3] @ rotation.T
+    q_rot = _rotation_matrix_to_quaternion(rotation)
 
     if format is BoundingBox3DFormat.XYZLWHY:
         # Only pure Z-axis rotation is valid for yaw-only boxes
@@ -431,11 +433,9 @@ def rotate_3d_bounding_boxes(
         )
         boxes[..., 6] += yaw_delta
     elif format is BoundingBox3DFormat.XYZLWHYPR:
-        q_rot = _rotation_matrix_to_quaternion(rotation_matrix.to(boxes))
         q = _quaternion_multiply(q_rot, _euler_to_quaternion(boxes[..., 6:9]))
         boxes[..., 6:9] = _quaternion_to_euler(q)
     elif format is BoundingBox3DFormat.XYZLWHQ:
-        q_rot = _rotation_matrix_to_quaternion(rotation_matrix.to(boxes))
         boxes[..., 6:10] = _quaternion_canonical(
             _quaternion_multiply(q_rot, boxes[..., 6:10])
         )
