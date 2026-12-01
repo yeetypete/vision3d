@@ -93,8 +93,8 @@ def _quaternion_to_euler(q: Tensor) -> Tensor:
         q: Quaternions ``[..., 4]``. They need not be unit length.
 
     Returns:
-        Angles ``[..., 3]`` as ``(yaw, pitch, roll)`` in radians, each wrapped to
-        ``[-pi, pi]``.
+        Angles ``[..., 3]`` as ``(yaw, pitch, roll)`` in radians, with yaw and
+        roll in ``[-pi, pi]`` and pitch in ``[-pi/2, pi/2]``.
     """
     w, x, y, z = q.unbind(-1)
     # Permute quaternion elements as in the paper. Theta is pitch + pi/2.
