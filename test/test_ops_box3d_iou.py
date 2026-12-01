@@ -1,15 +1,17 @@
 """Tests for box3d_iou.
 
-Covers all four formats, including full 9-DOF XYZLWHYPR. Hand-computed
-overlap values are cross-checked against the algorithm.
+Covers all formats. Hand-computed overlap values are cross-checked against the
+algorithm.
 """
 
 import math
 
 import pytest
 import torch
+from common_utils import ALL_BOX_FORMATS, box_at
 
 from vision3d.ops import box3d_iou
+from vision3d.ops._rotation import _euler_to_quaternion
 from vision3d.tensors import BoundingBox3DFormat
 
 _IDENTITY_TOL = 5e-4
@@ -147,6 +149,18 @@ class TestBox3dIouFull9DOF:
         iou_full = box3d_iou(b1_full, b2_full, BoundingBox3DFormat.XYZLWHYPR)
         assert abs(iou_yaw.item() - iou_full.item()) < _VALUE_TOL
 
+    def test_quaternion_matches_xyzlwhypr(self) -> None:
+        b_ypr = torch.tensor(
+            [
+                [0.0, 0, 0, 2, 1, 1, 0.3, 0.2, 0.1],
+                [0.4, 0.2, 0.1, 2, 1, 1, -0.1, 0.5, -0.3],
+            ]
+        )
+        b_q = torch.cat([b_ypr[:, :6], _euler_to_quaternion(b_ypr[:, 6:9])], dim=1)
+        iou_ypr = box3d_iou(b_ypr, b_ypr.flip(0), BoundingBox3DFormat.XYZLWHYPR)
+        iou_q = box3d_iou(b_q, b_q.flip(0), BoundingBox3DFormat.XYZLWHQ)
+        torch.testing.assert_close(iou_q, iou_ypr)
+
 
 class TestBox3dIouProperties:
     def test_pairwise_shape(self) -> None:
@@ -191,28 +205,9 @@ class TestBox3dIouProperties:
         iou = box3d_iou(b2, b1, BoundingBox3DFormat.XYZLWH)
         assert iou.shape == (3, 0)
 
-    @pytest.mark.parametrize(
-        "format",
-        [
-            BoundingBox3DFormat.XYZXYZ,
-            BoundingBox3DFormat.XYZLWH,
-            BoundingBox3DFormat.XYZLWHY,
-            BoundingBox3DFormat.XYZLWHYPR,
-        ],
-    )
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
     def test_all_formats_supported(self, format: BoundingBox3DFormat) -> None:
-        # 6 / 6 / 7 / 9 columns depending on format.
-        k = {
-            BoundingBox3DFormat.XYZXYZ: 6,
-            BoundingBox3DFormat.XYZLWH: 6,
-            BoundingBox3DFormat.XYZLWHY: 7,
-            BoundingBox3DFormat.XYZLWHYPR: 9,
-        }[format]
-        if format is BoundingBox3DFormat.XYZXYZ:
-            box = torch.tensor([[-1.0, -1, -1, 1, 1, 1]])
-        else:
-            box = torch.zeros(1, k)
-            box[0, 3:6] = 2.0  # dims
+        box = torch.tensor([box_at(0.0, 0.0, fmt=format)])
         iou = box3d_iou(box, box, format)
         assert iou.shape == (1, 1)
         assert abs(iou.item() - 1.0) < _IDENTITY_TOL

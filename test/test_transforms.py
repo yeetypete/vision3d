@@ -4,6 +4,9 @@ from typing import Any, override
 import pytest
 import torch
 from common_utils import (
+    ALL_BOX_FORMATS,
+    AXIS_ALIGNED_BOX_FORMATS,
+    ROTATED_BOX_FORMATS,
     check_transform,
     make_bounding_boxes_3d,
     make_camera_extrinsics,
@@ -52,8 +55,6 @@ from vision3d.transforms.functional._geometry import (
     _FLIP_NEGATE_YPR,
 )
 
-ALL_FORMATS = list(BoundingBox3DFormat)
-ROTATED_FORMATS = [f for f in ALL_FORMATS if BoundingBox3DFormat.is_rotated(f)]
 ALL_AXES = ["x", "y", "z"]
 
 
@@ -134,7 +135,7 @@ class TestFlip3DPointCloudKernel:
 
 class TestFlip3DBoundingBoxesKernel:
     @pytest.mark.parametrize("axis", ALL_AXES)
-    @pytest.mark.parametrize("format", ALL_FORMATS)
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
     def test_correctness(self, format: BoundingBox3DFormat, axis: str) -> None:
         bbox = make_bounding_boxes_3d(format=format, num_boxes=5)
         raw = bbox.as_subclass(torch.Tensor)
@@ -163,7 +164,7 @@ class TestFlip3DBoundingBoxesKernel:
         torch.testing.assert_close(bbox, original)
 
     @pytest.mark.parametrize("axis", ALL_AXES)
-    @pytest.mark.parametrize("format", ALL_FORMATS)
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
     def test_double_flip_identity(self, format: BoundingBox3DFormat, axis: str) -> None:
         bbox = make_bounding_boxes_3d(format=format, num_boxes=3)
         raw = bbox.as_subclass(torch.Tensor)
@@ -238,7 +239,7 @@ class TestFlip3DDispatch:
         assert out is not pc
 
     @pytest.mark.parametrize("axis", ALL_AXES)
-    @pytest.mark.parametrize("format", ALL_FORMATS)
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
     def test_dispatches_bounding_boxes(
         self, format: BoundingBox3DFormat, axis: str
     ) -> None:
@@ -288,7 +289,7 @@ class TestRandomFlip3D:
         assert torch.equal(out["points"], sample["points"])
         assert torch.equal(out["boxes"], sample["boxes"])
 
-    @pytest.mark.parametrize("format", ALL_FORMATS)
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
     def test_preserves_format(self, format: BoundingBox3DFormat) -> None:
         sample = make_lidar_sample(format=format)
         transform = RandomFlip3D(axis="x", p=1.0)
@@ -307,7 +308,7 @@ class TestRandomFlip3D:
         torch.testing.assert_close(out["points"].as_subclass(torch.Tensor), expected)
 
     @pytest.mark.parametrize("axis", ALL_AXES)
-    @pytest.mark.parametrize("format", ALL_FORMATS)
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
     def test_bbox_correctness_vs_functional(
         self, format: BoundingBox3DFormat, axis: str
     ) -> None:
@@ -407,7 +408,7 @@ class TestTranslate3DPointCloudKernel:
 
 
 class TestTranslate3DBoundingBoxesKernel:
-    @pytest.mark.parametrize("format", ALL_FORMATS)
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
     def test_correctness(self, format: BoundingBox3DFormat) -> None:
         bbox = make_bounding_boxes_3d(format=format, num_boxes=5)
         raw = bbox.as_subclass(torch.Tensor)
@@ -426,7 +427,7 @@ class TestTranslate3DBoundingBoxesKernel:
         )
         torch.testing.assert_close(bbox, original)
 
-    @pytest.mark.parametrize("format", ALL_FORMATS)
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
     def test_inverse(self, format: BoundingBox3DFormat) -> None:
         bbox = make_bounding_boxes_3d(format=format, num_boxes=3)
         raw = bbox.as_subclass(torch.Tensor)
@@ -526,7 +527,7 @@ class TestTranslate3DDispatch:
         assert isinstance(out, PointCloud3D)
         assert out is not pc
 
-    @pytest.mark.parametrize("format", ALL_FORMATS)
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
     def test_dispatches_bounding_boxes(self, format: BoundingBox3DFormat) -> None:
         bbox = make_bounding_boxes_3d(format=format, num_boxes=3)
         offset = torch.tensor([1.0, 0, 0])
@@ -567,7 +568,7 @@ class TestRandomTranslate3D:
         out = transform(sample)
         assert torch.equal(out["points"], sample["points"])
 
-    @pytest.mark.parametrize("format", ALL_FORMATS)
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
     def test_preserves_format(self, format: BoundingBox3DFormat) -> None:
         sample = make_lidar_sample(format=format)
         transform = RandomTranslate3D(translation_range=5.0, p=1.0)
@@ -637,7 +638,7 @@ class TestRotate3DPointCloudKernel:
 
 
 class TestRotate3DBoundingBoxesKernel:
-    @pytest.mark.parametrize("format", ROTATED_FORMATS)
+    @pytest.mark.parametrize("format", ROTATED_BOX_FORMATS)
     def test_center_rotated(self, format: BoundingBox3DFormat) -> None:
         bbox = make_bounding_boxes_3d(format=format, num_boxes=5)
         raw = bbox.as_subclass(torch.Tensor)
@@ -646,10 +647,7 @@ class TestRotate3DBoundingBoxesKernel:
         expected_centers = (R @ raw[:, :3].unsqueeze(-1)).squeeze(-1)
         torch.testing.assert_close(actual[:, :3], expected_centers)
 
-    @pytest.mark.parametrize(
-        "format",
-        [BoundingBox3DFormat.XYZXYZ, BoundingBox3DFormat.XYZLWH],
-    )
+    @pytest.mark.parametrize("format", AXIS_ALIGNED_BOX_FORMATS)
     def test_axis_aligned_raises(self, format: BoundingBox3DFormat) -> None:
         bbox = make_bounding_boxes_3d(format=format, num_boxes=2)
         R = _make_z_rotation(0.3)
@@ -701,7 +699,7 @@ class TestRotate3DBoundingBoxesKernel:
         )
         torch.testing.assert_close(bbox, original)
 
-    @pytest.mark.parametrize("format", ROTATED_FORMATS)
+    @pytest.mark.parametrize("format", ROTATED_BOX_FORMATS)
     def test_inverse(self, format: BoundingBox3DFormat) -> None:
         bbox = make_bounding_boxes_3d(format=format, num_boxes=3)
         raw = bbox.as_subclass(torch.Tensor)
@@ -805,9 +803,7 @@ class TestRotate3DDispatch:
         assert isinstance(out, PointCloud3D)
         assert out is not pc
 
-    @pytest.mark.parametrize(
-        "format", [BoundingBox3DFormat.XYZLWHY, BoundingBox3DFormat.XYZLWHYPR]
-    )
+    @pytest.mark.parametrize("format", ROTATED_BOX_FORMATS)
     def test_dispatches_bounding_boxes(self, format: BoundingBox3DFormat) -> None:
         bbox = make_bounding_boxes_3d(format=format, num_boxes=3)
         R = _make_z_rotation(0.5)
@@ -847,9 +843,7 @@ class TestRandomRotate3D:
         out = transform(sample)
         assert torch.equal(out["points"], sample["points"])
 
-    @pytest.mark.parametrize(
-        "format", [BoundingBox3DFormat.XYZLWHY, BoundingBox3DFormat.XYZLWHYPR]
-    )
+    @pytest.mark.parametrize("format", ROTATED_BOX_FORMATS)
     def test_preserves_format(self, format: BoundingBox3DFormat) -> None:
         sample = make_lidar_sample(format=format)
         transform = RandomRotate3D(angle_range=0.5, p=1.0)
@@ -898,7 +892,7 @@ class TestScale3DPointCloudKernel:
 
 
 class TestScale3DBoundingBoxesKernel:
-    @pytest.mark.parametrize("format", ALL_FORMATS)
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
     def test_correctness(self, format: BoundingBox3DFormat) -> None:
         bbox = make_bounding_boxes_3d(format=format, num_boxes=5)
         raw = bbox.as_subclass(torch.Tensor)
@@ -925,7 +919,7 @@ class TestScale3DBoundingBoxesKernel:
         )
         torch.testing.assert_close(bbox, original)
 
-    @pytest.mark.parametrize("format", ALL_FORMATS)
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
     def test_inverse(self, format: BoundingBox3DFormat) -> None:
         bbox = make_bounding_boxes_3d(format=format, num_boxes=3)
         raw = bbox.as_subclass(torch.Tensor)
@@ -1001,7 +995,7 @@ class TestScale3DDispatch:
         assert isinstance(out, PointCloud3D)
         assert out is not pc
 
-    @pytest.mark.parametrize("format", ALL_FORMATS)
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
     def test_dispatches_bounding_boxes(self, format: BoundingBox3DFormat) -> None:
         bbox = make_bounding_boxes_3d(format=format, num_boxes=3)
         out = scale_3d(bbox, factor=2.0)
@@ -1040,7 +1034,7 @@ class TestRandomScale3D:
         out = transform(sample)
         assert torch.equal(out["points"], sample["points"])
 
-    @pytest.mark.parametrize("format", ALL_FORMATS)
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
     def test_preserves_format(self, format: BoundingBox3DFormat) -> None:
         sample = make_lidar_sample(format=format)
         transform = RandomScale3D(scale_range=(0.8, 1.2), p=1.0)

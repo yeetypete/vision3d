@@ -7,7 +7,7 @@ from typing import Any, Protocol
 
 import pytest
 import torch
-from common_utils import make_bounding_boxes_3d
+from common_utils import ALL_BOX_FORMATS, make_bounding_boxes_3d
 from torch.utils._pytree import tree_flatten
 
 from vision3d.ops import box3d_convert, box3d_overlap, points_in_boxes_3d
@@ -23,13 +23,6 @@ from vision3d.transforms import CopyPaste3D
 
 CAR = 0
 PED = 1
-
-ALL_FORMATS = [
-    BoundingBox3DFormat.XYZLWHY,
-    BoundingBox3DFormat.XYZLWH,
-    BoundingBox3DFormat.XYZXYZ,
-    BoundingBox3DFormat.XYZLWHYPR,
-]
 
 # Distributional assertions allow this many standard errors of slack (~2e-9
 # false-failure rate).
@@ -283,7 +276,7 @@ class TestDatabase:
 
 # Core paste correctness
 class TestPasteCorrectness:
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_paste_increases_box_count(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         cp(*_make_lidar_batch(batch_size=2, num_boxes=3, format=fmt))
@@ -291,14 +284,14 @@ class TestPasteCorrectness:
         # >= 1 because all candidates may collide (especially axis-aligned)
         assert out_targets[0]["boxes"].shape[0] >= 1
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_preserves_format(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         cp(*_make_lidar_batch(batch_size=2, num_boxes=3, format=fmt))
         _, out_targets = cp(*_make_lidar_batch(batch_size=1, num_boxes=1, format=fmt))
         assert out_targets[0]["boxes"].format == fmt
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_pasted_boxes_dont_overlap_existing(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         n_original = 2
@@ -317,14 +310,14 @@ class TestPasteCorrectness:
             overlap[:, n_original:].fill_diagonal_(False)
             assert not overlap.any()
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_labels_count_matches_boxes(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         cp(*_make_lidar_batch(batch_size=2, num_boxes=3, format=fmt))
         _, out_targets = cp(*_make_lidar_batch(batch_size=1, num_boxes=1, format=fmt))
         assert out_targets[0]["labels"].shape[0] == out_targets[0]["boxes"].shape[0]
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_pasted_labels_are_correct_class_ids(
         self, fmt: BoundingBox3DFormat
     ) -> None:
@@ -335,7 +328,7 @@ class TestPasteCorrectness:
         if pasted_labels.shape[0] > 0:
             assert (pasted_labels == CAR).all()
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_concatenation_order_boxes(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         cp(*_make_lidar_batch(batch_size=2, num_boxes=3, format=fmt))
@@ -347,7 +340,7 @@ class TestPasteCorrectness:
         if out_boxes.shape[0] > 2:
             assert torch.allclose(out_boxes[:2], original_boxes)
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_concatenation_order_labels(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         cp(*_make_lidar_batch(batch_size=2, num_boxes=3, format=fmt))
@@ -358,7 +351,7 @@ class TestPasteCorrectness:
             out_targets[0]["labels"][: len(original_labels)], original_labels
         )
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_scene_points_removed(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         cp(*_make_lidar_batch(batch_size=2, num_boxes=3, format=fmt))
@@ -376,7 +369,7 @@ class TestPasteCorrectness:
                 or original_in_paste_region == 0
             )
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_preserves_point_cloud_type(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         inp, _ = _populate_and_paste(
@@ -384,7 +377,7 @@ class TestPasteCorrectness:
         )
         assert isinstance(inp["points"], PointCloud3D)
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_preserves_bounding_boxes_type(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         _, tgt = _populate_and_paste(
@@ -684,7 +677,7 @@ class TestOffset:
         assert cp._jitter is True
         assert cp.offset_range == ((-1.0, 2.0), (0.0, 0.0), (-0.5, 0.5))
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_constant_offset_shifts_pasted_box_xyz(
         self, fmt: BoundingBox3DFormat
     ) -> None:
@@ -727,7 +720,7 @@ class TestOffset:
             fallback = matches_source(bx, by, bz)
             assert shifted or fallback
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_pasted_points_follow_jittered_box(self, fmt: BoundingBox3DFormat) -> None:
         # Stored object points are inside their source box; a rigid translation
         # of box and points together keeps them inside the jittered box.

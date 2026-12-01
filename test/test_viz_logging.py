@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 import torch
-from common_utils import make_grid_affine
+from common_utils import ROTATED_BOX_FORMATS, make_grid_affine
 from torchvision.utils import _generate_color_palette
 
 import vision3d.viz._logging as logging_mod
@@ -200,9 +200,7 @@ class TestBoxPose:
         assert spy.boxes_kwargs is not None
         assert spy.arrows_kwargs is not None
 
-    @pytest.mark.parametrize(
-        "fmt", [BoundingBox3DFormat.XYZLWHY, BoundingBox3DFormat.XYZLWHYPR]
-    )
+    @pytest.mark.parametrize("fmt", ROTATED_BOX_FORMATS)
     def test_heading_follows_box_forward_axis(
         self, spy: _Spy, fmt: BoundingBox3DFormat
     ) -> None:

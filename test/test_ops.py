@@ -1,8 +1,16 @@
+import itertools
+
 import pytest
 import torch
+from common_utils import ALL_BOX_FORMATS
 
 from vision3d.ops import box3d_convert
 from vision3d.tensors import BoundingBox3DFormat
+
+_SUPPORTED_CONVERSIONS = {
+    (BoundingBox3DFormat.XYZXYZ, BoundingBox3DFormat.XYZLWH),
+    (BoundingBox3DFormat.XYZLWH, BoundingBox3DFormat.XYZXYZ),
+}
 
 
 class TestBox3dConvert:
@@ -46,28 +54,15 @@ class TestBox3dConvert:
     @pytest.mark.parametrize(
         ("in_fmt", "out_fmt"),
         [
-            (BoundingBox3DFormat.XYZXYZ, BoundingBox3DFormat.XYZLWHY),
-            (BoundingBox3DFormat.XYZXYZ, BoundingBox3DFormat.XYZLWHYPR),
-            (BoundingBox3DFormat.XYZLWH, BoundingBox3DFormat.XYZLWHY),
-            (BoundingBox3DFormat.XYZLWH, BoundingBox3DFormat.XYZLWHYPR),
-            (BoundingBox3DFormat.XYZLWHY, BoundingBox3DFormat.XYZXYZ),
-            (BoundingBox3DFormat.XYZLWHY, BoundingBox3DFormat.XYZLWH),
-            (BoundingBox3DFormat.XYZLWHY, BoundingBox3DFormat.XYZLWHYPR),
-            (BoundingBox3DFormat.XYZLWHYPR, BoundingBox3DFormat.XYZXYZ),
-            (BoundingBox3DFormat.XYZLWHYPR, BoundingBox3DFormat.XYZLWH),
-            (BoundingBox3DFormat.XYZLWHYPR, BoundingBox3DFormat.XYZLWHY),
+            pair
+            for pair in itertools.permutations(ALL_BOX_FORMATS, 2)
+            if pair not in _SUPPORTED_CONVERSIONS
         ],
     )
     def test_unsupported_raises(
         self, in_fmt: BoundingBox3DFormat, out_fmt: BoundingBox3DFormat
     ) -> None:
-        k = {
-            BoundingBox3DFormat.XYZXYZ: 6,
-            BoundingBox3DFormat.XYZLWH: 6,
-            BoundingBox3DFormat.XYZLWHY: 7,
-            BoundingBox3DFormat.XYZLWHYPR: 9,
-        }[in_fmt]
-        boxes = torch.rand(1, k)
+        boxes = torch.rand(1, in_fmt.num_values)
         with pytest.raises(NotImplementedError, match="not supported"):
             box3d_convert(boxes, in_fmt, out_fmt)
 
