@@ -1,13 +1,15 @@
 """Dropout transforms for 3D vision."""
 
+import math
 from typing import Any, override
 
 import torch
 
-from vision3d.tensors import CameraImages
+from vision3d.tensors import CameraImages, PointCloud3D
 
 from ._transform import _RandomApplyTransform
 from .functional._dropout import drop_cameras
+from .functional._point_cloud import crop_sector_points
 
 
 class RandomCameraDrop(_RandomApplyTransform):
@@ -85,3 +87,94 @@ class RandomCameraDrop(_RandomApplyTransform):
             Images with the selected cameras zero-filled.
         """
         return self._call_kernel(drop_cameras, inpt, indices=params["indices"])
+
+
+class RandomLidarSectorDrop(_RandomApplyTransform):
+    """Keep only the points inside a random angular window with probability ``p``.
+
+    Simulates a lidar with a limited field of view. The window is measured around ``axis``
+    and centered
+    on a random angle, so no forward direction is assumed. With
+    ``invert=True`` the window is dropped instead and the rest is kept.
+
+    Only :class:`~vision3d.tensors.PointCloud3D` is modified. Boxes, labels
+    and camera inputs pass through unchanged. Dropped points are removed, so the
+    output may be empty (``[0, C]``).
+
+    The window has its apex at the origin of the point cloud's frame (the
+    sensor, for the lidar-frame samples vision3d datasets return). Apply it
+    before :class:`~vision3d.transforms.RandomTranslate3D`, which moves points away from that
+    origin. The window is sampled once per sample and shared by every
+    point cloud in it.
+
+    Args:
+        fov_range: Angular width of the window in radians. Either a
+            ``float`` for a fixed width, or a ``(min, max)`` tuple from which
+            the width is sampled uniformly. Must satisfy
+            ``0 < min <= max <= 2 * pi``. Default: ``(2 * pi / 3, pi)``
+            (±60° to ±90°).
+        axis: Axis the window is measured around, as a 3-tuple. Need not be
+            normalized. Default: ``(0, 0, 1)`` (Z-up).
+        invert: If ``True``, drop the points inside the window and keep the
+            rest. Default: ``False``.
+        p: Probability of applying. Default: ``0.5``.
+    """
+
+    _transformed_types = (PointCloud3D,)
+
+    def __init__(
+        self,
+        fov_range: float | tuple[float, float] = (2 * math.pi / 3, math.pi),
+        axis: tuple[float, float, float] = (0.0, 0.0, 1.0),
+        invert: bool = False,
+        p: float = 0.5,
+    ) -> None:
+        super().__init__(p=p)
+        if isinstance(fov_range, (int, float)):
+            fov_range = (float(fov_range), float(fov_range))
+        if len(fov_range) != 2:
+            msg = "fov_range must be a float or a (min, max) tuple."
+            raise ValueError(msg)
+        low, high = fov_range
+        if not 0 < low <= high <= 2 * math.pi:
+            msg = f"fov_range must satisfy 0 < min <= max <= 2 * pi, got {fov_range}."
+            raise ValueError(msg)
+        if len(axis) != 3:
+            msg = f"axis must have 3 elements, got {len(axis)}."
+            raise ValueError(msg)
+        axis_tensor = torch.tensor(axis, dtype=torch.float32)
+        if axis_tensor.norm() == 0:
+            msg = "axis must be non-zero."
+            raise ValueError(msg)
+        self.fov_range = (low, high)
+        self.axis = axis_tensor
+        self.invert = invert
+
+    @override
+    def make_params(self, flat_inputs: list[Any]) -> dict[str, Any]:
+        """Sample the window center and width.
+
+        Returns:
+            Dict with ``"center"`` and ``"fov"`` keys, both in radians.
+        """
+        low, high = self.fov_range
+        center = (torch.rand(1).item() * 2 - 1) * math.pi
+        fov = low + torch.rand(1).item() * (high - low)
+        return {"center": center, "fov": fov}
+
+    @override
+    def transform(self, inpt: Any, params: dict[str, Any]) -> Any:
+        """Crop the points to (or out of) the sampled window.
+
+        Returns:
+            Point cloud with the points outside (or inside) the window
+            removed.
+        """
+        return self._call_kernel(
+            crop_sector_points,
+            inpt,
+            axis=self.axis,
+            center=params["center"],
+            fov=params["fov"],
+            invert=self.invert,
+        )
