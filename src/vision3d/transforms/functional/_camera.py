@@ -14,9 +14,7 @@ from torchvision.transforms.v2.functional._geometry import (
     _parse_pad_padding,
 )
 
-from vision3d.tensors import CameraExtrinsics, CameraImages, CameraIntrinsics, wrap
-
-from ._registry import _get_kernel, register_kernel
+from vision3d.tensors import CameraExtrinsics, CameraIntrinsics, wrap
 
 
 @_register_kernel(_F.resize, CameraIntrinsics)
@@ -253,45 +251,3 @@ def vertical_flip_camera_extrinsics(inpt: CameraExtrinsics) -> CameraExtrinsics:
     """
     out = _flip_camera_extrinsics(inpt.as_subclass(Tensor), world_axis=2, image_axis=1)
     return wrap(out, like=inpt)
-
-
-def drop_cameras(inpt: Tensor, *, indices: Tensor) -> Tensor:
-    """Zero-fill the images of the cameras at ``indices``.
-
-    Dispatcher entry point. Type-specific kernels are registered below.
-
-    Args:
-        inpt: Input tensor.
-        indices: 1D integer tensor of camera indices to drop.
-
-    Returns:
-        Tensor with the dropped cameras zero-filled.
-
-    Raises:
-        TypeError: If ``inpt`` is not an instance of
-            :class:`~vision3d.tensors.CameraImages`.
-    """  # noqa: DOC502
-    kernel = _get_kernel(drop_cameras, type(inpt))
-    return kernel(inpt, indices=indices)
-
-
-def drop_cameras_camera_images(images: Tensor, *, indices: Tensor) -> Tensor:
-    """Zero-fill the images of the cameras at ``indices``.
-
-    Shapes are unchanged, so dropped samples still collate with others.
-
-    Args:
-        images: Multi-camera images ``[N, C, H, W]``.
-        indices: 1D integer tensor of camera indices to drop.
-
-    Returns:
-        Images ``[N, C, H, W]`` with the selected cameras set to zero.
-    """
-    out = images.clone()
-    out[indices.to(images.device)] = 0
-    return out
-
-
-@register_kernel(drop_cameras, CameraImages)
-def _drop_cameras_kernel(images: Tensor, *, indices: Tensor) -> Tensor:
-    return drop_cameras_camera_images(images, indices=indices)

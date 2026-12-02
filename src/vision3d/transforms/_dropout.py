@@ -7,7 +7,7 @@ import torch
 from vision3d.tensors import CameraImages
 
 from ._transform import _RandomApplyTransform
-from .functional._camera import drop_cameras
+from .functional._dropout import drop_cameras
 
 
 class RandomCameraDrop(_RandomApplyTransform):
@@ -15,9 +15,7 @@ class RandomCameraDrop(_RandomApplyTransform):
 
     Simulates dead or occluded cameras. Only
     :class:`~vision3d.tensors.CameraImages` are modified. Intrinsics,
-    extrinsics, point clouds, boxes and labels pass through unchanged, so
-    the model must detect objects from the remaining inputs. The image
-    shape is unchanged, so samples still collate.
+    extrinsics, point clouds, boxes and labels pass through unchanged.
 
     The number of cameras to drop is sampled once per sample. If the sample
     holds several :class:`~vision3d.tensors.CameraImages`, they must have
@@ -56,8 +54,8 @@ class RandomCameraDrop(_RandomApplyTransform):
         """Sample which cameras to drop.
 
         Returns:
-            Dict with ``"indices"`` key containing a 1D tensor of camera
-            indices to drop.
+            Dict with ``"indices"`` key containing a list of camera indices
+            to drop.
 
         Raises:
             ValueError: If the sample holds
@@ -76,7 +74,7 @@ class RandomCameraDrop(_RandomApplyTransform):
         low, high = self.num_cameras
         k = int(torch.randint(low, high + 1, ()).item())
         k = min(k, total)
-        indices = torch.randperm(total)[:k]
+        indices = torch.randperm(total)[:k].tolist()
         return {"indices": indices}
 
     @override

@@ -4,8 +4,6 @@ from . import _misc  # noqa: F401  # registers kernels on torchvision functional
 from ._camera import (
     center_crop_camera_intrinsics,
     crop_camera_intrinsics,
-    drop_cameras,
-    drop_cameras_camera_images,
     horizontal_flip_camera_extrinsics,
     horizontal_flip_camera_intrinsics,
     pad_camera_intrinsics,
@@ -14,6 +12,7 @@ from ._camera import (
     vertical_flip_camera_extrinsics,
     vertical_flip_camera_intrinsics,
 )
+from ._dropout import drop_cameras, drop_cameras_camera_images
 from ._geometry import (
     flip_3d,
     flip_3d_bounding_boxes,
