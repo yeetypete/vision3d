@@ -1963,7 +1963,8 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
         if not boxes:
             return {
                 "boxes": BoundingBoxes3D(
-                    torch.zeros(0, 7), format=BoundingBox3DFormat.XYZLWHY
+                    torch.zeros(0, BoundingBox3DFormat.XYZLWHY.num_values),
+                    format=BoundingBox3DFormat.XYZLWHY,
                 ),
                 "labels": torch.zeros(0, dtype=torch.int64),
             }

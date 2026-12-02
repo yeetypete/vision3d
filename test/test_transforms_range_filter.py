@@ -5,19 +5,12 @@ from typing import Any
 
 import pytest
 import torch
-from common_utils import box_at
+from common_utils import ALL_BOX_FORMATS, box_at
 
 from vision3d.tensors import BoundingBox3DFormat, BoundingBoxes3D, PointCloud3D
 from vision3d.transforms import RangeFilter3D
 
 _RANGE = (-10.0, -10.0, -2.0, 10.0, 10.0, 2.0)
-
-_ALL_FORMATS = [
-    BoundingBox3DFormat.XYZXYZ,
-    BoundingBox3DFormat.XYZLWH,
-    BoundingBox3DFormat.XYZLWHY,
-    BoundingBox3DFormat.XYZLWHYPR,
-]
 
 
 def _make_two_dict_sample(
@@ -124,7 +117,7 @@ class TestBoxFiltering:
         _, out_targets = RangeFilter3D(point_cloud_range=_RANGE)(inputs, targets)
         assert out_targets["boxes"].format == BoundingBox3DFormat.XYZLWHYPR
 
-    @pytest.mark.parametrize("fmt", _ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_format_agnostic(self, fmt: BoundingBox3DFormat) -> None:
         inputs, targets = _make_two_dict_sample(fmt=fmt)
         _, out_targets = RangeFilter3D(point_cloud_range=_RANGE)(inputs, targets)

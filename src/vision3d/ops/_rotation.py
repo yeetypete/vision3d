@@ -1,7 +1,124 @@
-"""Conversions between rotation matrices and unit quaternions."""
+"""Quaternion operations and conversions to rotation matrices and Euler angles.
+
+Quaternions are Hamilton quaternions stored scalar first as ``(w, x, y, z)``.
+"""
+
+import math
 
 import torch
 from torch import Tensor
+
+# Treat pitch within this many radians of ±pi/2 as gimbal locked.
+_GIMBAL_LOCK_EPS = 1e-7
+
+
+def _quaternion_multiply(p: Tensor, q: Tensor) -> Tensor:
+    """Compute the Hamilton product ``p * q`` of quaternions ``(w, x, y, z)``.
+
+    For unit quaternions, the product is the rotation that applies ``q``
+    first and then ``p``, matching the matrix product ``R(p) @ R(q)``.
+
+    Args:
+        p: Quaternions ``[..., 4]``.
+        q: Quaternions ``[..., 4]``, broadcastable with ``p``.
+
+    Returns:
+        Quaternions ``[..., 4]``.
+    """
+    pw, px, py, pz = p.unbind(-1)
+    qw, qx, qy, qz = q.unbind(-1)
+    return torch.stack(
+        [
+            pw * qw - px * qx - py * qy - pz * qz,
+            pw * qx + px * qw + py * qz - pz * qy,
+            pw * qy - px * qz + py * qw + pz * qx,
+            pw * qz + px * qy - py * qx + pz * qw,
+        ],
+        dim=-1,
+    )
+
+
+def _quaternion_canonical(q: Tensor) -> Tensor:
+    """Pick the unique sign of quaternions ``(w, x, y, z)``.
+
+    ``q`` and ``-q`` encode the same rotation. The canonical quaternion has a
+    positive first nonzero component in ``(w, x, y, z)`` order.
+
+    Args:
+        q: Quaternions ``[..., 4]``.
+
+    Returns:
+        Quaternions ``[..., 4]`` representing the same rotations as ``q``.
+    """
+    w, x, y, z = q.unbind(-1)
+    flip = (w < 0) | (
+        (w == 0) & ((x < 0) | ((x == 0) & ((y < 0) | ((y == 0) & (z < 0)))))
+    )
+    return torch.where(flip[..., None], -q, q)
+
+
+def _euler_to_quaternion(angles: Tensor) -> Tensor:
+    """Convert intrinsic Tait-Bryan ZY'X'' angles to quaternions ``(w, x, y, z)``.
+
+    Follows the :class:`~vision3d.tensors.BoundingBox3DFormat` convention
+    ``R = Rz(yaw) @ Ry(pitch) @ Rx(roll)``.
+
+    Args:
+        angles: Angles ``[..., 3]`` as ``(yaw, pitch, roll)`` in radians.
+
+    Returns:
+        Unit quaternions ``[..., 4]``.
+    """
+    cy, cp, cr = torch.cos(angles / 2).unbind(-1)
+    sy, sp, sr = torch.sin(angles / 2).unbind(-1)
+    return torch.stack(
+        [
+            cy * cp * cr + sy * sp * sr,
+            cy * cp * sr - sy * sp * cr,
+            cy * sp * cr + sy * cp * sr,
+            sy * cp * cr - cy * sp * sr,
+        ],
+        dim=-1,
+    )
+
+
+def _quaternion_to_euler(q: Tensor) -> Tensor:
+    """Convert quaternions ``(w, x, y, z)`` to intrinsic Tait-Bryan ZY'X'' angles.
+
+    Uses the direct quaternion method of `Bernardes and Viollet (2022)
+    <https://doi.org/10.1371/journal.pone.0276302>`_, which stays accurate near
+    gimbal lock.
+
+    Args:
+        q: Quaternions ``[..., 4]``. They need not be unit length.
+
+    Returns:
+        Angles ``[..., 3]`` as ``(yaw, pitch, roll)`` in radians, with yaw and
+        roll in ``[-pi, pi]`` and pitch in ``[-pi/2, pi/2]``.
+    """
+    w, x, y, z = q.unbind(-1)
+    # Permute quaternion elements as in the paper. Theta is pitch + pi/2.
+    a = w - y
+    b = x + z
+    c = y + w
+    d = z - x
+    theta = 2 * torch.atan2(torch.hypot(c, d), torch.hypot(a, b))
+    half_sum = torch.atan2(b, a)
+    half_diff = torch.atan2(d, c)
+
+    # theta near 0 or pi is gimbal lock.
+    locked_neg = theta <= _GIMBAL_LOCK_EPS
+    locked_pos = theta >= math.pi - _GIMBAL_LOCK_EPS
+    yaw = torch.where(
+        locked_neg,
+        2 * half_sum,
+        torch.where(locked_pos, 2 * half_diff, half_sum + half_diff),
+    )
+    roll = torch.where(
+        locked_neg | locked_pos, torch.zeros_like(theta), half_sum - half_diff
+    )
+    angles = torch.stack([yaw, theta - math.pi / 2, roll], dim=-1)
+    return torch.remainder(angles + math.pi, 2 * math.pi) - math.pi
 
 
 def _quaternion_to_rotation_matrix(rotation_wxyz: Tensor) -> Tensor:

@@ -5,6 +5,8 @@ from torch import Tensor
 
 from vision3d.tensors import BoundingBox3DFormat
 
+from ._rotation import _quaternion_to_rotation_matrix
+
 
 def points_in_boxes_3d(
     points: Tensor,
@@ -156,6 +158,10 @@ def extract_box3d_params(
         centers = boxes[:, :3]
         half_dims = boxes[:, 3:6] / 2
         rot = _build_rotation_matrix(boxes[:, 6], boxes[:, 7], boxes[:, 8])
+    elif format is BoundingBox3DFormat.XYZLWHQ:
+        centers = boxes[:, :3]
+        half_dims = boxes[:, 3:6] / 2
+        rot = _quaternion_to_rotation_matrix(boxes[:, 6:10])
     else:
         msg = f"Unsupported format: {format}"
         raise ValueError(msg)

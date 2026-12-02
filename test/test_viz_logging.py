@@ -10,12 +10,15 @@ from typing import Any
 
 import pytest
 import torch
-from common_utils import make_grid_affine
+from common_utils import ROTATED_BOX_FORMATS, make_grid_affine
 from torchvision.utils import _generate_color_palette
 
 import vision3d.viz._logging as logging_mod
 from vision3d.ops import extract_box3d_params
-from vision3d.ops._rotation import _quaternion_to_rotation_matrix
+from vision3d.ops._rotation import (
+    _euler_to_quaternion,
+    _quaternion_to_rotation_matrix,
+)
 from vision3d.tensors import BoundingBox3DFormat, BoundingBoxes3D, GridMask3D
 from vision3d.transforms.functional._geometry import _rotation_matrix
 from vision3d.viz._logging import (
@@ -46,6 +49,9 @@ def _boxes(
         BoundingBox3DFormat.XYZLWH: torch.cat([center, size], 1),
         BoundingBox3DFormat.XYZLWHY: torch.cat([center, size, angles[:, :1]], 1),
         BoundingBox3DFormat.XYZLWHYPR: torch.cat([center, size, angles], 1),
+        BoundingBox3DFormat.XYZLWHQ: torch.cat(
+            [center, size, _euler_to_quaternion(angles)], 1
+        ),
     }[fmt]
     return BoundingBoxes3D(raw, format=fmt)
 
@@ -194,9 +200,7 @@ class TestBoxPose:
         assert spy.boxes_kwargs is not None
         assert spy.arrows_kwargs is not None
 
-    @pytest.mark.parametrize(
-        "fmt", [BoundingBox3DFormat.XYZLWHY, BoundingBox3DFormat.XYZLWHYPR]
-    )
+    @pytest.mark.parametrize("fmt", ROTATED_BOX_FORMATS)
     def test_heading_follows_box_forward_axis(
         self, spy: _Spy, fmt: BoundingBox3DFormat
     ) -> None:

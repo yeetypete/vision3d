@@ -4,34 +4,20 @@ import math
 
 import pytest
 import torch
-from common_utils import box_at
+from common_utils import ALL_BOX_FORMATS, box_at
 
 from vision3d.ops import batched_nms_3d, box3d_iou, nms_3d
 from vision3d.tensors import BoundingBox3DFormat
-
-_ALL_FORMATS = [
-    BoundingBox3DFormat.XYZXYZ,
-    BoundingBox3DFormat.XYZLWH,
-    BoundingBox3DFormat.XYZLWHY,
-    BoundingBox3DFormat.XYZLWHYPR,
-]
-
-_NUM_COLS = {
-    BoundingBox3DFormat.XYZXYZ: 6,
-    BoundingBox3DFormat.XYZLWH: 6,
-    BoundingBox3DFormat.XYZLWHY: 7,
-    BoundingBox3DFormat.XYZLWHYPR: 9,
-}
 
 
 def _stack(rows: list[list[float]]) -> torch.Tensor:
     return torch.tensor(rows, dtype=torch.float32)
 
 
-@pytest.mark.parametrize("fmt", _ALL_FORMATS)
+@pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
 class TestNms3dBasics:
     def test_empty_input(self, fmt: BoundingBox3DFormat) -> None:
-        boxes = torch.zeros((0, _NUM_COLS[fmt]), dtype=torch.float32)
+        boxes = torch.zeros((0, fmt.num_values), dtype=torch.float32)
         scores = torch.zeros(0)
         kept = nms_3d(boxes, scores, 0.5, fmt)
         assert kept.dtype == torch.long
@@ -62,7 +48,7 @@ class TestNms3dBasics:
         assert kept.tolist() == [1]
 
 
-@pytest.mark.parametrize("fmt", _ALL_FORMATS)
+@pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
 class TestNms3dThreshold:
     def test_partial_overlap_above_threshold_suppresses(
         self, fmt: BoundingBox3DFormat
@@ -85,7 +71,7 @@ class TestNms3dThreshold:
         assert sorted(kept.tolist()) == [0, 1]
 
 
-@pytest.mark.parametrize("fmt", _ALL_FORMATS)
+@pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
 class TestNms3dOrdering:
     def test_output_sorted_by_descending_score(self, fmt: BoundingBox3DFormat) -> None:
         boxes = _stack(
@@ -102,7 +88,7 @@ class TestNms3dOrdering:
         assert kept.tolist() == [1, 3, 2, 0]
 
 
-@pytest.mark.parametrize("fmt", _ALL_FORMATS)
+@pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
 class TestNms3dNoSuppressionAcrossGaps:
     def test_chain_of_overlapping_pairs(self, fmt: BoundingBox3DFormat) -> None:
         # Three boxes in a line: A overlaps B, B overlaps C, but A does
@@ -127,7 +113,7 @@ class TestNms3dNoSuppressionAcrossGaps:
         assert sorted(kept.tolist()) == [0, 2]
 
 
-@pytest.mark.parametrize("fmt", _ALL_FORMATS)
+@pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
 class TestBatchedNms3d:
     def test_different_classes_do_not_suppress(self, fmt: BoundingBox3DFormat) -> None:
         # Two overlapping boxes at the same location with different
@@ -179,7 +165,7 @@ class TestBatchedNms3d:
         assert kept.tolist() == [1, 2, 0]
 
     def test_empty_input(self, fmt: BoundingBox3DFormat) -> None:
-        boxes = torch.zeros((0, _NUM_COLS[fmt]), dtype=torch.float32)
+        boxes = torch.zeros((0, fmt.num_values), dtype=torch.float32)
         scores = torch.zeros(0)
         idxs = torch.zeros(0, dtype=torch.long)
         kept = batched_nms_3d(boxes, scores, idxs, 0.5, fmt)
