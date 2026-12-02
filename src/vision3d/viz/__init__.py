@@ -6,7 +6,6 @@ Requires the ``viz`` dependency group::
 """
 
 from ._blueprint import camera_grid, fusion_layout, lidar_view
-from ._html import rrd_to_html
 from ._logging import (
     log_boxes_3d,
     log_cameras,
@@ -24,5 +23,4 @@ __all__ = [
     "log_grid_mask",
     "log_point_cloud",
     "log_sample",
-    "rrd_to_html",
 ]
