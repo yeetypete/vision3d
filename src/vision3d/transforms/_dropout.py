@@ -8,8 +8,7 @@ import torch
 from vision3d.tensors import CameraImages, PointCloud3D
 
 from ._transform import _RandomApplyTransform
-from .functional._dropout import drop_cameras
-from .functional._point_cloud import crop_sector_points
+from .functional._dropout import crop_sector_points, drop_cameras
 
 
 class RandomCameraDrop(_RandomApplyTransform):
