@@ -82,7 +82,7 @@ def rrd_to_html(
 
     Args:
         rrd: The recording, e.g. from
-            :meth:`rerun.MemoryRecording.drain_as_bytes`. Each
+            :func:`rerun.MemoryRecording.drain_as_bytes`. Each
             drain returns only what was logged since the previous one, so
             concatenate them in order to keep a growing recording whole.
         title: Page title.
