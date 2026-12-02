@@ -14,12 +14,22 @@ from common_utils import ROTATED_BOX_FORMATS, make_grid_affine
 from torchvision.utils import _generate_color_palette
 
 import vision3d.viz._logging as logging_mod
+from vision3d.datasets import SampleInputs, SampleTargets
+from vision3d.metrics import Prediction3D
 from vision3d.ops import extract_box3d_params
 from vision3d.ops._rotation import (
     _euler_to_quaternion,
     _quaternion_to_rotation_matrix,
 )
-from vision3d.tensors import BoundingBox3DFormat, BoundingBoxes3D, GridMask3D
+from vision3d.tensors import (
+    BoundingBox3DFormat,
+    BoundingBoxes3D,
+    CameraExtrinsics,
+    CameraImages,
+    CameraIntrinsics,
+    GridMask3D,
+    PointCloud3D,
+)
 from vision3d.transforms.functional._geometry import _rotation_matrix
 from vision3d.viz._logging import (
     _build_labels,
@@ -454,3 +464,93 @@ class TestBoxColors:
         assert len(logged["Boxes3D:labels"]) == 2
         # Unset fields are still cleared.
         assert len(logged["Boxes3D:radii"]) == 0
+
+
+class _LogCallSpy:
+    """Capture every ``rr.log`` call with its keyword arguments."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, object, dict[str, object]]] = []
+
+    def log(self, entity: str, archetype: object, **kwargs: object) -> None:
+        self.calls.append((entity, archetype, kwargs))
+
+
+def _full_sample() -> tuple[SampleInputs, SampleTargets, Prediction3D]:
+    """Build inputs, targets, and predictions that reach every logger.
+
+    The rotated ground truth logs heading arrows and the axis-aligned
+    predictions clear them.
+
+    Returns:
+        Inputs, targets, and predictions for :func:`log_sample`.
+    """
+    num_cams = 2
+    inputs: SampleInputs = {
+        "points": PointCloud3D(torch.randn(16, 4)),
+        "images": CameraImages(
+            torch.randint(0, 255, (num_cams, 3, 8, 8), dtype=torch.uint8)
+        ),
+        "intrinsics": CameraIntrinsics(
+            torch.eye(3).repeat(num_cams, 1, 1), image_size=(8, 8)
+        ),
+        "extrinsics": CameraExtrinsics(torch.eye(4).repeat(num_cams, 1, 1)),
+    }
+    targets: SampleTargets = {
+        "boxes": _boxes(2),
+        "labels": torch.tensor([0, 1]),
+        "map": GridMask3D(torch.ones(1, 2, 2, dtype=torch.bool), affine=torch.eye(4)),
+    }
+    predictions: Prediction3D = {
+        "boxes": _boxes(2, BoundingBox3DFormat.XYZLWH),
+        "labels": torch.tensor([1, 0]),
+        "scores": torch.tensor([0.9, 0.8]),
+    }
+    return inputs, targets, predictions
+
+
+class TestRecordingAndStatic:
+    @pytest.mark.parametrize("static", [False, True])
+    def test_every_log_call_gets_recording_and_static(
+        self, monkeypatch: pytest.MonkeyPatch, static: bool
+    ) -> None:
+        spy = _LogCallSpy()
+        monkeypatch.setattr(logging_mod.rr, "log", spy.log)
+        rec = logging_mod.rr.RecordingStream("test")
+        inputs, targets, predictions = _full_sample()
+        log_sample(
+            inputs,
+            targets,
+            predictions=predictions,
+            label_to_id={"car": 0, "ped": 1},
+            static=static,
+            recording=rec,
+        )
+        empty = BoundingBoxes3D(torch.zeros(0, 7), format=BoundingBox3DFormat.XYZLWHY)
+        log_boxes_3d("world/empty", empty, static=static, recording=rec)
+
+        logged = {type(archetype).__name__ for _, archetype, _ in spy.calls}
+        assert {"Points3D", "Transform3D", "Pinhole", "Image", "Clear"} <= logged
+        assert {"Arrows3D", "VoxelGridMap", "AnnotationContext"} <= logged
+        for entity, archetype, kwargs in spy.calls:
+            assert kwargs["recording"] is rec, entity
+            # The class legend is constant, so it is always static.
+            if isinstance(archetype, logging_mod.rr.AnnotationContext):
+                assert kwargs["static"] is True, entity
+            else:
+                assert kwargs["static"] is static, entity
+
+    def test_logs_into_the_given_recording_only(self) -> None:
+        rr = logging_mod.rr
+        rec = rr.RecordingStream("given")
+        given = rec.memory_recording()
+        active_rec = rr.RecordingStream("active")
+        active = active_rec.memory_recording()
+        given_before, active_before = given.num_msgs(), active.num_msgs()
+
+        inputs, targets, predictions = _full_sample()
+        with active_rec:
+            log_sample(inputs, targets, predictions=predictions, recording=rec)
+
+        assert given.num_msgs() > given_before
+        assert active.num_msgs() == active_before
