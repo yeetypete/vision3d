@@ -7,6 +7,7 @@ arguments handed to Rerun can be asserted directly.
 
 from collections.abc import Callable
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -466,16 +467,6 @@ class TestBoxColors:
         assert len(logged["Boxes3D:radii"]) == 0
 
 
-class _LogCallSpy:
-    """Capture every ``rr.log`` call with its keyword arguments."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, object, dict[str, object]]] = []
-
-    def log(self, entity: str, archetype: object, **kwargs: object) -> None:
-        self.calls.append((entity, archetype, kwargs))
-
-
 def _full_sample() -> tuple[SampleInputs, SampleTargets, Prediction3D]:
     """Build inputs, targets, and predictions that reach every logger.
 
@@ -509,14 +500,12 @@ def _full_sample() -> tuple[SampleInputs, SampleTargets, Prediction3D]:
     return inputs, targets, predictions
 
 
-class TestRecordingAndStatic:
+class TestStatic:
     @pytest.mark.parametrize("static", [False, True])
-    def test_every_log_call_gets_recording_and_static(
+    def test_forwards_static_to_every_log_call(
         self, monkeypatch: pytest.MonkeyPatch, static: bool
     ) -> None:
-        spy = _LogCallSpy()
-        monkeypatch.setattr(logging_mod.rr, "log", spy.log)
-        rec = logging_mod.rr.RecordingStream("test")
+        monkeypatch.setattr(logging_mod.rr, "log", log := Mock())
         inputs, targets, predictions = _full_sample()
         log_sample(
             inputs,
@@ -524,33 +513,22 @@ class TestRecordingAndStatic:
             predictions=predictions,
             label_to_id={"car": 0, "ped": 1},
             static=static,
-            recording=rec,
         )
         empty = BoundingBoxes3D(torch.zeros(0, 7), format=BoundingBox3DFormat.XYZLWHY)
-        log_boxes_3d("world/empty", empty, static=static, recording=rec)
+        log_boxes_3d("world/empty", empty, label_to_id={"car": 0}, static=static)
 
-        logged = {type(archetype).__name__ for _, archetype, _ in spy.calls}
+        rr = logging_mod.rr
+        logged = {type(c.args[1]).__name__ for c in log.call_args_list}
         assert {"Points3D", "Transform3D", "Pinhole", "Image", "Clear"} <= logged
         assert {"Arrows3D", "VoxelGridMap", "AnnotationContext"} <= logged
-        for entity, archetype, kwargs in spy.calls:
-            assert kwargs["recording"] is rec, entity
-            # The class legend is constant, so it is always static.
-            if isinstance(archetype, logging_mod.rr.AnnotationContext):
-                assert kwargs["static"] is True, entity
+        for c in log.call_args_list:
+            entity, archetype = c.args
+            if isinstance(archetype, rr.AnnotationContext):
+                # The class legend is constant, so it is always static.
+                expected = True
+            elif isinstance(archetype, rr.Clear):
+                # A static clear would also erase the static class legend.
+                expected = False
             else:
-                assert kwargs["static"] is static, entity
-
-    def test_logs_into_the_given_recording_only(self) -> None:
-        rr = logging_mod.rr
-        rec = rr.RecordingStream("given")
-        given = rec.memory_recording()
-        active_rec = rr.RecordingStream("active")
-        active = active_rec.memory_recording()
-        given_before, active_before = given.num_msgs(), active.num_msgs()
-
-        inputs, targets, predictions = _full_sample()
-        with active_rec:
-            log_sample(inputs, targets, predictions=predictions, recording=rec)
-
-        assert given.num_msgs() > given_before
-        assert active.num_msgs() == active_before
+                expected = static
+            assert c.kwargs.get("static", False) is expected, entity

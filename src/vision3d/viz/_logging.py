@@ -41,7 +41,6 @@ def log_point_cloud(
     *,
     color_by_distance: bool = True,
     static: bool = False,
-    recording: rr.RecordingStream | None = None,
 ) -> None:
     """Log a point cloud to Rerun.
 
@@ -49,9 +48,8 @@ def log_point_cloud(
         entity: Rerun entity path (e.g. ``"world/lidar"``).
         points: Point cloud ``[N, 3+C]``. First 3 columns are xyz.
         color_by_distance: Color points by distance from origin.
-        static: Log without a timeline, so the data shows at every time.
-        recording: Recording to log into. ``None`` logs into Rerun's active
-            recording.
+        static: Log as static data, which shows at every time and hides
+            temporal data logged to the same entity.
     """
     xyz = points[:, :3].detach().cpu()
 
@@ -74,7 +72,6 @@ def log_point_cloud(
             colors=colors,
         ),
         static=static,
-        recording=recording,
     )
 
 
@@ -91,7 +88,6 @@ def log_boxes_3d(
     show_labels: bool | None = None,
     log_heading: bool = True,
     static: bool = False,
-    recording: rr.RecordingStream | None = None,
 ) -> None:
     """Log 3D bounding boxes to Rerun.
 
@@ -121,9 +117,8 @@ def log_boxes_3d(
             in the viewer. ``None`` leaves Rerun's default heuristic, which
             hides labels when there are many boxes.
         log_heading: If True and boxes have rotation, log heading arrows.
-        static: Log without a timeline, so the data shows at every time.
-        recording: Recording to log into. ``None`` logs into Rerun's active
-            recording.
+        static: Log as static data, which shows at every time and hides
+            temporal data logged to the same entity.
 
     Raises:
         ValueError: If ``score_threshold`` is set without ``scores``, or if
@@ -135,7 +130,6 @@ def log_boxes_3d(
             entity,
             rr.AnnotationContext([(i, name) for name, i in label_to_id.items()]),
             static=True,
-            recording=recording,
         )
 
     raw = boxes.as_subclass(Tensor).detach().cpu()
@@ -173,7 +167,7 @@ def log_boxes_3d(
     n = raw.shape[0]
 
     if n == 0:
-        rr.log(entity, rr.Clear(recursive=True), static=static, recording=recording)
+        rr.log(entity, rr.Clear(recursive=True))
         return
 
     # Resolve class names here. An empty labels batch from clear_unset=True
@@ -206,7 +200,6 @@ def log_boxes_3d(
             if batch.component_descriptor() != rr.Boxes3D.descriptor_colors()
         ],
         static=static,
-        recording=recording,
     )
 
     if log_heading and BoundingBox3DFormat.is_rotated(fmt):
@@ -227,15 +220,9 @@ def log_boxes_3d(
                 colors=[(255, 255, 255)] * n,
             ),
             static=static,
-            recording=recording,
         )
     else:
-        rr.log(
-            f"{entity}/heading",
-            rr.Clear(recursive=False),
-            static=static,
-            recording=recording,
-        )
+        rr.log(f"{entity}/heading", rr.Clear(recursive=False))
 
 
 def log_cameras(
@@ -246,7 +233,6 @@ def log_cameras(
     *,
     jpeg_quality: int | None = None,
     static: bool = False,
-    recording: rr.RecordingStream | None = None,
 ) -> None:
     """Log all camera images with optional pinhole projection to Rerun.
 
@@ -259,9 +245,8 @@ def log_cameras(
         extrinsics: Extrinsic matrices ``[N_cams, 4, 4]`` (lidar-to-camera).
         jpeg_quality: If set, JPEG-encode each image at this quality (0-100)
             before logging. ``None`` (default) logs uncompressed.
-        static: Log without a timeline, so the data shows at every time.
-        recording: Recording to log into. ``None`` logs into Rerun's active
-            recording.
+        static: Log as static data, which shows at every time and hides
+            temporal data logged to the same entity.
     """
     for i in range(images.shape[0]):
         _log_single_camera(
@@ -272,7 +257,6 @@ def log_cameras(
             camera_index=i,
             jpeg_quality=jpeg_quality,
             static=static,
-            recording=recording,
         )
 
 
@@ -283,9 +267,8 @@ def _log_single_camera(
     extrinsics: CameraExtrinsics | Tensor | None,
     *,
     camera_index: int,
-    jpeg_quality: int | None = None,
+    jpeg_quality: int | None,
     static: bool,
-    recording: rr.RecordingStream | None,
 ) -> None:
     img = images[camera_index].detach().cpu()
     # [C, H, W] -> [H, W, C], uint8
@@ -305,7 +288,6 @@ def _log_single_camera(
                 relation=rr.TransformRelation.ChildFromParent,
             ),
             static=static,
-            recording=recording,
         )
 
     if intrinsics is not None:
@@ -320,13 +302,12 @@ def _log_single_camera(
                 camera_xyz=rr.ViewCoordinates.RDF,
             ),
             static=static,
-            recording=recording,
         )
 
     archetype = rr.Image(img)
     if jpeg_quality is not None:
         archetype = archetype.compress(jpeg_quality=jpeg_quality)
-    rr.log(entity, archetype, static=static, recording=recording)
+    rr.log(entity, archetype, static=static)
 
 
 # TODO: Replace with a Rerun custom type for GridMask3D. See
@@ -342,7 +323,6 @@ def log_grid_mask(
     value_range: tuple[float, float] | None = None,
     opacity: float | None = None,
     static: bool = False,
-    recording: rr.RecordingStream | None = None,
 ) -> None:
     """Log a label grid to Rerun as sparse voxels.
 
@@ -374,9 +354,8 @@ def log_grid_mask(
         value_range: ``(min, max)`` mapped onto ``colormap``. Defaults to the
             range of the logged values.
         opacity: Voxel opacity in ``[0, 1]``.
-        static: Log without a timeline, so the data shows at every time.
-        recording: Recording to log into. ``None`` logs into Rerun's active
-            recording.
+        static: Log as static data, which shows at every time and hides
+            temporal data logged to the same entity.
 
     Raises:
         ValueError: If ``channel_names`` does not have one name per channel,
@@ -401,7 +380,7 @@ def log_grid_mask(
 
     pose = _grid_pose(grid.affine, planar=planar)
     # Clear what earlier frames logged, such as removed channels or colors.
-    rr.log(entity, rr.Clear(recursive=True), static=static, recording=recording)
+    rr.log(entity, rr.Clear(recursive=True))
     for c, name in enumerate(channel_names):
         path = entity if num_channels == 1 else f"{entity}/{name}"
         channel = data[c]
@@ -449,7 +428,6 @@ def log_grid_mask(
                 colormap=colormap,
             ),
             static=static,
-            recording=recording,
         )
 
 
@@ -465,7 +443,6 @@ def log_sample(
     map_channel_names: Sequence[str] | None = None,
     map_colors: Sequence[tuple[int, int, int]] | None = None,
     static: bool = False,
-    recording: rr.RecordingStream | None = None,
 ) -> None:
     """Log a full sample dict to Rerun.
 
@@ -496,17 +473,13 @@ def log_sample(
             ``NuScenes3D.map_layers``. See :func:`log_grid_mask`.
         map_colors: One RGB color per channel of ``targets["map"]``, e.g.
             ``NuScenes3D.map_colors``. See :func:`log_grid_mask`.
-        static: Log without a timeline, so the data shows at every time.
-        recording: Recording to log into. ``None`` logs into Rerun's active
-            recording.
+        static: Log as static data, which shows at every time and hides
+            temporal data logged to the same entities. Applies to
+            ``predictions`` too, so log predictions that change per step
+            in a separate call.
     """
     if "points" in inputs:
-        log_point_cloud(
-            f"{entity_prefix}/lidar",
-            inputs["points"],
-            static=static,
-            recording=recording,
-        )
+        log_point_cloud(f"{entity_prefix}/lidar", inputs["points"], static=static)
 
     if "images" in inputs:
         log_cameras(
@@ -516,7 +489,6 @@ def log_sample(
             inputs.get("extrinsics"),
             jpeg_quality=jpeg_quality,
             static=static,
-            recording=recording,
         )
 
     if targets and "boxes" in targets:
@@ -528,7 +500,6 @@ def log_sample(
             label_to_id=label_to_id,
             fill_mode="transparentfillmajorwireframe",
             static=static,
-            recording=recording,
         )
 
     if targets and "map" in targets:
@@ -542,7 +513,6 @@ def log_sample(
             # https://github.com/rerun-io/rerun/issues/10347
             opacity=0.5,
             static=static,
-            recording=recording,
         )
 
     if predictions and "boxes" in predictions:
@@ -557,7 +527,6 @@ def log_sample(
             fill_mode="majorwireframe",
             show_labels=True,
             static=static,
-            recording=recording,
         )
 
 
