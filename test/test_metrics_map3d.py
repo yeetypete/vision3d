@@ -9,6 +9,7 @@ from vision3d.metrics import (
     MeanAveragePrecision3D,
     Prediction3D,
     Target3D,
+    match_predictions,
 )
 from vision3d.tensors import BoundingBox3DFormat, BoundingBoxes3D
 
@@ -361,3 +362,72 @@ class TestInputValidation:
     def test_empty_iou_thresholds_raises(self) -> None:
         with pytest.raises(ValueError, match="iou_thresholds"):
             MeanAveragePrecision3D(class_ids=[CAR], iou_thresholds=())
+
+
+@pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
+class TestMatchPredictions:
+    def test_matches_by_score_within_class(self, fmt: BoundingBox3DFormat) -> None:
+        gt = _boxes(
+            [box_at(0, 0, fmt=fmt), box_at(10, 0, fmt=fmt), box_at(-10, 0, fmt=fmt)],
+            fmt,
+        )
+        pred: Prediction3D = {
+            "boxes": _boxes(
+                [
+                    box_at(0, 0, fmt=fmt),
+                    box_at(0, 0, fmt=fmt),
+                    box_at(10, 0, fmt=fmt),
+                    box_at(10, 0, fmt=fmt),
+                    box_at(-10, 0, fmt=fmt),
+                ],
+                fmt,
+            ),
+            "scores": torch.tensor([0.5, 0.9, 0.7, 0.8, 0.6]),
+            "labels": torch.tensor([CAR, CAR, CAR, PED, PED]),
+        }
+        target: Target3D = {"boxes": gt, "labels": torch.tensor([CAR, CAR, PED])}
+        matched = match_predictions(pred, target, iou_threshold=0.5)
+        # The higher-scoring duplicate takes box 0. The pedestrian over box 1
+        # has the wrong class.
+        assert matched.tolist() == [-1, 0, 1, -1, 2]
+        assert matched.dtype == torch.long
+
+    @pytest.mark.parametrize(("threshold", "expected"), [(0.3, 0), (0.4, -1)])
+    def test_iou_threshold(
+        self, fmt: BoundingBox3DFormat, threshold: float, expected: int
+    ) -> None:
+        # Unit cubes 1 apart overlap with an IoU of 1/3.
+        pred: Prediction3D = {
+            "boxes": _boxes([box_at(1, 0, fmt=fmt)], fmt),
+            "scores": torch.tensor([0.9]),
+            "labels": torch.tensor([CAR]),
+        }
+        target: Target3D = {
+            "boxes": _boxes([box_at(0, 0, fmt=fmt)], fmt),
+            "labels": torch.tensor([CAR]),
+        }
+        assert match_predictions(pred, target, threshold).tolist() == [expected]
+
+    def test_without_predictions(self, fmt: BoundingBox3DFormat) -> None:
+        pred: Prediction3D = {
+            "boxes": _empty_boxes(fmt),
+            "scores": torch.zeros(0),
+            "labels": torch.zeros(0, dtype=torch.long),
+        }
+        target: Target3D = {
+            "boxes": _boxes([box_at(0, 0, fmt=fmt)], fmt),
+            "labels": torch.tensor([CAR]),
+        }
+        assert match_predictions(pred, target, 0.5).shape == (0,)
+
+    def test_without_ground_truth(self, fmt: BoundingBox3DFormat) -> None:
+        pred: Prediction3D = {
+            "boxes": _boxes([box_at(0, 0, fmt=fmt)], fmt),
+            "scores": torch.tensor([0.9]),
+            "labels": torch.tensor([CAR]),
+        }
+        target: Target3D = {
+            "boxes": _empty_boxes(fmt),
+            "labels": torch.zeros(0, dtype=torch.long),
+        }
+        assert match_predictions(pred, target, 0.5).tolist() == [-1]

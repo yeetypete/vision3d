@@ -209,7 +209,7 @@ class MeanAveragePrecision3D:
                     if n_pred == 0:
                         continue
 
-                    is_tp = _greedy_match(cls_pred_scores, iou, thresh)
+                    is_tp = _greedy_match(cls_pred_scores, iou, thresh) >= 0
                     state.scores.append(cls_pred_scores.detach())
                     state.is_tp.append(is_tp)
 
@@ -285,6 +285,44 @@ class MeanAveragePrecision3D:
         self._state.clear()
 
 
+def match_predictions(
+    pred: Prediction3D, target: Target3D, iou_threshold: float
+) -> Tensor:
+    """Match the predictions of a frame to its ground truth like the mAP metric.
+
+    Within each class, predictions are taken by descending score, and each is
+    matched to the unmatched ground-truth box it overlaps most, if their IoU is
+    at least ``iou_threshold``. This is the matching
+    :class:`MeanAveragePrecision3D` counts true positives with when it has no
+    ``range_bins``.
+
+    Args:
+        pred: Predictions of the frame.
+        target: Ground truth of the frame. Its boxes must be in the same
+            format as the predicted boxes.
+        iou_threshold: Lowest IoU that counts as a match.
+
+    Returns:
+        ``[N_pred]`` int64 index of the ground-truth box each prediction is
+        matched to, or ``-1`` for a false positive.
+    """
+    pred_boxes = pred["boxes"]
+    gt_boxes = target["boxes"]
+    matched = torch.full(
+        (pred_boxes.shape[0],), -1, dtype=torch.long, device=pred_boxes.device
+    )
+    for cls in pred["labels"].unique().tolist():
+        pred_idx = (pred["labels"] == cls).nonzero().squeeze(1)
+        gt_idx = (target["labels"] == cls).nonzero().squeeze(1)
+        if gt_idx.numel() == 0:
+            continue
+        iou = box3d_iou(pred_boxes[pred_idx], gt_boxes[gt_idx], gt_boxes.format)
+        local = _greedy_match(pred["scores"][pred_idx], iou, iou_threshold)
+        hit = local >= 0
+        matched[pred_idx[hit]] = gt_idx[local[hit]]
+    return matched
+
+
 def _greedy_match(scores: Tensor, iou: Tensor, threshold: float) -> Tensor:
     """Greedy one-to-one matching, preds ordered by descending score.
 
@@ -294,13 +332,13 @@ def _greedy_match(scores: Tensor, iou: Tensor, threshold: float) -> Tensor:
         threshold: IoU threshold below which no match is made.
 
     Returns:
-        Boolean ``[N_pred]`` mask where ``True`` means the prediction
-        was assigned a GT above the threshold.
+        ``[N_pred]`` int64 column of ``iou`` each prediction was assigned, or
+        ``-1`` where it was assigned none at or above the threshold.
     """
     n_pred, n_gt = iou.shape
-    is_tp = torch.zeros(n_pred, dtype=torch.bool, device=iou.device)
+    matched = torch.full((n_pred,), -1, dtype=torch.long, device=iou.device)
     if n_pred == 0 or n_gt == 0:
-        return is_tp
+        return matched
 
     gt_matched = torch.zeros(n_gt, dtype=torch.bool, device=iou.device)
     order = scores.argsort(descending=True).tolist()
@@ -310,9 +348,9 @@ def _greedy_match(scores: Tensor, iou: Tensor, threshold: float) -> Tensor:
         row = torch.where(gt_matched, neg_inf, iou[i])
         best_val, best_j = row.max(dim=0)
         if best_val.item() >= threshold:
-            is_tp[i] = True
+            matched[i] = best_j
             gt_matched[best_j] = True
-    return is_tp
+    return matched
 
 
 def _compute_ap(
