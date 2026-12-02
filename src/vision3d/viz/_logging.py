@@ -161,15 +161,14 @@ def log_boxes_3d(
 
     if n == 0:
         rr.log(entity, rr.Clear(recursive=True), static=static)
-    # After the clear, which would also erase the class legend.
+        return
+
     if label_to_id is not None:
         rr.log(
             entity,
             rr.AnnotationContext([(i, name) for name, i in label_to_id.items()]),
             static=True,
         )
-    if n == 0:
-        return
 
     # Resolve class names here. An empty labels batch from clear_unset=True
     # would hide the AnnotationContext names.

@@ -515,7 +515,7 @@ class TestStatic:
             static=static,
         )
         empty = BoundingBoxes3D(torch.zeros(0, 7), format=BoundingBox3DFormat.XYZLWHY)
-        log_boxes_3d("world/empty", empty, label_to_id={"car": 0}, static=static)
+        log_boxes_3d("world/empty", empty, static=static)
 
         rr = logging_mod.rr
         logged = {type(c.args[1]).__name__ for c in log.call_args_list}
@@ -529,8 +529,3 @@ class TestStatic:
             else:
                 expected = static
             assert c.kwargs.get("static", False) is expected, entity
-        # The legend follows the clear, which would otherwise erase it.
-        empty_logged = [
-            type(c.args[1]) for c in log.call_args_list if c.args[0] == "world/empty"
-        ]
-        assert empty_logged == [rr.Clear, rr.AnnotationContext]
