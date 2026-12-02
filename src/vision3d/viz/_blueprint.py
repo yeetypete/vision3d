@@ -87,6 +87,7 @@ def lidar_view(
     The view captures everything under ``/{entity_prefix}``, typically the
     lidar point cloud, 3D boxes, and any logged camera frustums. Pairs with
     :func:`vision3d.viz.log_point_cloud` and :func:`vision3d.viz.log_sample`.
+    Voxels default to half opacity.
 
     Args:
         entity_prefix: Origin entity path (without leading slash).
@@ -96,7 +97,14 @@ def lidar_view(
         A :class:`~rerun.blueprint.Spatial3DView` rooted at
         ``/{entity_prefix}``.
     """
-    return rrb.Spatial3DView(origin=f"/{entity_prefix}", name=name)
+    return rrb.Spatial3DView(
+        origin=f"/{entity_prefix}",
+        name=name,
+        # Overlapping translucent voxels may flicker as the camera moves.
+        # Rerun sorts transparent geometry per entity, not per pixel. See
+        # https://github.com/rerun-io/rerun/issues/10347
+        defaults=[rr.VoxelGridMap.from_fields(opacity=0.5)],
+    )
 
 
 def fusion_layout(

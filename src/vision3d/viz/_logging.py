@@ -438,7 +438,7 @@ def log_sample(
         targets: Optional :class:`~vision3d.datasets.SampleTargets` with
             ``"boxes"``, ``"labels"`` keys (ground truth). A ``"map"`` grid
             is logged to ``{entity_prefix}/gt/map`` with
-            :func:`log_grid_mask` at half opacity.
+            :func:`log_grid_mask`, at half opacity in :func:`lidar_view`.
         predictions: Optional :class:`~vision3d.metrics.Prediction3D` with
             ``"boxes"``, ``"scores"``, ``"labels"`` keys. Prediction labels
             show their score.
@@ -481,10 +481,6 @@ def log_sample(
             targets["map"],
             channel_names=map_channel_names,
             colors=map_colors,
-            # Overlapping translucent channels may flicker as the camera moves.
-            # Rerun sorts transparent geometry per entity, not per pixel. See
-            # https://github.com/rerun-io/rerun/issues/10347
-            opacity=0.5,
         )
 
     if predictions and "boxes" in predictions:

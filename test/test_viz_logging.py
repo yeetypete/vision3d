@@ -423,7 +423,6 @@ class TestLogGridMask:
         targets = {"boxes": boxes, "labels": torch.zeros(0), "map": grid}
         log_sample({}, targets, map_colors=[(1, 2, 3)])
         call = voxel_spy.calls["world/gt/map"]
-        assert call["opacity"] == pytest.approx(0.5)
         assert call["colors"].tolist() == [[1, 2, 3]]
 
 
