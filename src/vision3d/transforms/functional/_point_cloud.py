@@ -127,39 +127,3 @@ def jitter_points_point_cloud(points: Tensor, *, sigma: float) -> Tensor:
 @register_kernel(jitter_points, PointCloud3D)
 def _jitter_points_kernel(points: Tensor, *, sigma: float) -> Tensor:
     return jitter_points_point_cloud(points, sigma=sigma)
-
-
-def drop_points(inpt: Tensor) -> Tensor:
-    """Drop every point of a point cloud.
-
-    Dispatcher entry point. Type-specific kernels are registered below.
-
-    Args:
-        inpt: Input tensor.
-
-    Returns:
-        Empty tensor with the same number of columns.
-
-    Raises:
-        TypeError: If ``inpt`` is not an instance of
-            :class:`~vision3d.tensors.PointCloud3D`.
-    """  # noqa: DOC502
-    kernel = _get_kernel(drop_points, type(inpt))
-    return kernel(inpt)
-
-
-def drop_points_point_cloud(points: Tensor) -> Tensor:
-    """Drop every point of a point cloud.
-
-    Args:
-        points: Point cloud ``[N, 3+C]``.
-
-    Returns:
-        Empty point cloud ``[0, 3+C]`` with the same dtype and device.
-    """
-    return points[:0].clone()
-
-
-@register_kernel(drop_points, PointCloud3D)
-def _drop_points_kernel(points: Tensor) -> Tensor:
-    return drop_points_point_cloud(points)

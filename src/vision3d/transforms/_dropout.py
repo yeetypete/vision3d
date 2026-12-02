@@ -8,8 +8,7 @@ import torch
 from vision3d.tensors import CameraImages, PointCloud3D
 
 from ._transform import _RandomApplyTransform
-from .functional._dropout import crop_sector_points, drop_cameras
-from .functional._point_cloud import drop_points
+from .functional._dropout import crop_sector_points, drop_cameras, drop_points
 
 
 class RandomCameraDrop(_RandomApplyTransform):
@@ -257,6 +256,6 @@ class RandomModalityDrop(_RandomApplyTransform):
         if drop is None or not isinstance(inpt, drop):
             return inpt
         if drop is CameraImages:
-            indices = torch.arange(inpt.shape[0])
+            indices = list(range(inpt.shape[0]))
             return self._call_kernel(drop_cameras, inpt, indices=indices)
         return self._call_kernel(drop_points, inpt)

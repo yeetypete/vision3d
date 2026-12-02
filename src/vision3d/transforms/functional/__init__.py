@@ -17,6 +17,8 @@ from ._dropout import (
     crop_sector_points_point_cloud,
     drop_cameras,
     drop_cameras_camera_images,
+    drop_points,
+    drop_points_point_cloud,
 )
 from ._geometry import (
     flip_3d,
@@ -41,8 +43,6 @@ from ._geometry import (
 )
 from ._grid import resample_grid, resample_grid_mask_3d
 from ._point_cloud import (
-    drop_points,
-    drop_points_point_cloud,
     jitter_points,
     jitter_points_point_cloud,
     sample_points,
