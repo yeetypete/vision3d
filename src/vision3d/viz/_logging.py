@@ -125,13 +125,6 @@ def log_boxes_3d(
             ``scores``, ``labels``, or ``class_ids`` length does not match
             the number of boxes.
     """
-    if label_to_id is not None:
-        rr.log(
-            entity,
-            rr.AnnotationContext([(i, name) for name, i in label_to_id.items()]),
-            static=True,
-        )
-
     raw = boxes.as_subclass(Tensor).detach().cpu()
     # Rerun cannot ingest low-precision dtypes such as bfloat16. Keep float64
     # so that sizes stay exact.
@@ -167,7 +160,15 @@ def log_boxes_3d(
     n = raw.shape[0]
 
     if n == 0:
-        rr.log(entity, rr.Clear(recursive=True))
+        rr.log(entity, rr.Clear(recursive=True), static=static)
+    # After the clear, which would also erase the class legend.
+    if label_to_id is not None:
+        rr.log(
+            entity,
+            rr.AnnotationContext([(i, name) for name, i in label_to_id.items()]),
+            static=True,
+        )
+    if n == 0:
         return
 
     # Resolve class names here. An empty labels batch from clear_unset=True
@@ -222,7 +223,7 @@ def log_boxes_3d(
             static=static,
         )
     else:
-        rr.log(f"{entity}/heading", rr.Clear(recursive=False))
+        rr.log(f"{entity}/heading", rr.Clear(recursive=False), static=static)
 
 
 def log_cameras(
@@ -380,7 +381,7 @@ def log_grid_mask(
 
     pose = _grid_pose(grid.affine, planar=planar)
     # Clear what earlier frames logged, such as removed channels or colors.
-    rr.log(entity, rr.Clear(recursive=True))
+    rr.log(entity, rr.Clear(recursive=True), static=static)
     for c, name in enumerate(channel_names):
         path = entity if num_channels == 1 else f"{entity}/{name}"
         channel = data[c]

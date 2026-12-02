@@ -526,9 +526,11 @@ class TestStatic:
             if isinstance(archetype, rr.AnnotationContext):
                 # The class legend is constant, so it is always static.
                 expected = True
-            elif isinstance(archetype, rr.Clear):
-                # A static clear would also erase the static class legend.
-                expected = False
             else:
                 expected = static
             assert c.kwargs.get("static", False) is expected, entity
+        # The legend follows the clear, which would otherwise erase it.
+        empty_logged = [
+            type(c.args[1]) for c in log.call_args_list if c.args[0] == "world/empty"
+        ]
+        assert empty_logged == [rr.Clear, rr.AnnotationContext]
