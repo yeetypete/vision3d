@@ -71,8 +71,7 @@ def crop_sector_points(
 
     Args:
         inpt: Input tensor.
-        axis: Vector ``[3]`` the window is measured around. Need not be
-            normalized.
+        axis: Vector ``[3]`` the window is measured around.
         center: Angle of the window center in radians.
         fov: Angular width of the window in radians.
         invert: If ``True``, drop the points inside the window instead of
@@ -102,14 +101,10 @@ def crop_sector_points_point_cloud(
     Points are projected onto the plane perpendicular to ``axis`` through
     the origin. A point is inside the window if the angle between its
     projection and the window center direction is at most ``fov / 2``.
-    The zero angle lies along an arbitrary but fixed direction in that
-    plane, so ``center`` should be sampled uniformly. Points on the axis
-    itself count as inside.
 
     Args:
         points: Point cloud ``[N, 3+C]``.
-        axis: Vector ``[3]`` the window is measured around. Need not be
-            normalized.
+        axis: Vector ``[3]`` the window is measured around.
         center: Angle of the window center in radians.
         fov: Angular width of the window in radians. ``fov >= 2 * pi``
             selects every point.

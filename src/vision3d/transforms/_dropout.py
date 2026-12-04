@@ -91,20 +91,18 @@ class RandomCameraDrop(_RandomApplyTransform):
 class RandomLidarSectorDrop(_RandomApplyTransform):
     """Keep only the points inside a random angular window with probability ``p``.
 
-    Simulates a lidar with a limited field of view. The window is measured around ``axis``
-    and centered
-    on a random angle, so no forward direction is assumed. With
-    ``invert=True`` the window is dropped instead and the rest is kept.
+    Simulates a lidar with a limited field of view. The window is measured
+    around ``axis`` and centered on a random angle. With ``invert=True`` the
+    window is dropped instead and the rest is kept.
 
     Only :class:`~vision3d.tensors.PointCloud3D` is modified. Boxes, labels
     and camera inputs pass through unchanged. Dropped points are removed, so the
     output may be empty (``[0, C]``).
 
-    The window has its apex at the origin of the point cloud's frame (the
-    sensor, for the lidar-frame samples vision3d datasets return). Apply it
-    before :class:`~vision3d.transforms.RandomTranslate3D`, which moves points away from that
-    origin. The window is sampled once per sample and shared by every
-    point cloud in it.
+    The window has its apex at the origin of the point cloud's frame. Apply
+    it before :class:`~vision3d.transforms.RandomTranslate3D`, which moves
+    points away from that origin. The window is sampled once per sample and
+    shared by every point cloud in it.
 
     Args:
         fov_range: Angular width of the window in radians. Either a
@@ -112,8 +110,8 @@ class RandomLidarSectorDrop(_RandomApplyTransform):
             the width is sampled uniformly. Must satisfy
             ``0 < min <= max <= 2 * pi``. Default: ``(2 * pi / 3, pi)``
             (±60° to ±90°).
-        axis: Axis the window is measured around, as a 3-tuple. Need not be
-            normalized. Default: ``(0, 0, 1)`` (Z-up).
+        axis: Axis the window is measured around, as a 3-tuple.
+            Default: ``(0, 0, 1)`` (Z-up).
         invert: If ``True``, drop the points inside the window and keep the
             rest. Default: ``False``.
         p: Probability of applying. Default: ``0.5``.
