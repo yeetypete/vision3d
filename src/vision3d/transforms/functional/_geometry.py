@@ -28,24 +28,6 @@ from ._registry import _get_kernel, register_kernel
 # Axis indices for flip
 AXIS_INDEX = {"x": 0, "y": 1, "z": 2}
 
-# Which rotation angles to negate for each flip axis.
-# Convention: yaw=around Z (idx 6), pitch=around Y (idx 7), roll=around X
-# (idx 8). A flip negates angles that rotate around axes *other* than the
-# flip axis.
-_FLIP_NEGATE_YPR: dict[str, list[int]] = {
-    "x": [6, 7],  # negate yaw (Z) and pitch (Y)
-    "y": [6, 8],  # negate yaw (Z) and roll (X)
-    "z": [7, 8],  # negate pitch (Y) and roll (X)
-}
-
-# Which quaternion components (qw at idx 6, qx, qy, qz at idx 7-9) to negate
-# for each flip axis.
-_FLIP_NEGATE_Q: dict[str, list[int]] = {
-    "x": [8, 9],  # negate qy and qz
-    "y": [7, 9],  # negate qx and qz
-    "z": [7, 8],  # negate qx and qy
-}
-
 
 def flip_3d(inpt: Tensor, *, axis: str) -> Tensor:
     """Flip a tensor along a 3D spatial axis.
@@ -90,6 +72,17 @@ def _flip_3d_point_cloud_kernel(points: Tensor, *, axis: str) -> Tensor:
     return flip_3d_point_cloud(points, axis=axis)
 
 
+def _flip_yaw(yaw: Tensor, axis: str) -> Tensor:
+    """Return the yaw of a box heading mirrored along ``axis``."""
+    if axis == "x":
+        # Heading (cos, sin) mirrors to (-cos, sin), which is pi - yaw.
+        # Wrap to [-pi, pi].
+        return torch.remainder(-yaw, 2 * math.pi) - math.pi
+    if axis == "y":
+        return -yaw
+    return yaw
+
+
 def flip_3d_bounding_boxes(
     boxes: Tensor, *, format: BoundingBox3DFormat, axis: str
 ) -> Tensor:
@@ -117,16 +110,28 @@ def flip_3d_bounding_boxes(
         BoundingBox3DFormat.XYZLWHYPR,
         BoundingBox3DFormat.XYZLWHQ,
     ):
+        # A flipped box must also face the mirrored direction. Apply the
+        # following rotations to mirror its heading (local x axis):
+        #
+        #   axis  yaw       pitch   roll   quaternion
+        #   x     pi - yaw  pitch   -roll  (z, -y, -x, w)
+        #   y     -yaw      pitch   -roll  (w, -x, y, -z)
+        #   z     yaw       -pitch  -roll  (w, -x, -y, z)
         boxes[:, idx].neg_()
-        if format is BoundingBox3DFormat.XYZLWHY:
-            if axis in ("x", "y"):
-                boxes[:, 6].neg_()
-        elif format is BoundingBox3DFormat.XYZLWHYPR:
-            for angle_idx in _FLIP_NEGATE_YPR[axis]:
-                boxes[:, angle_idx].neg_()
+        if format in (BoundingBox3DFormat.XYZLWHY, BoundingBox3DFormat.XYZLWHYPR):
+            boxes[:, 6] = _flip_yaw(boxes[:, 6], axis)
+        if format is BoundingBox3DFormat.XYZLWHYPR:
+            if axis == "z":
+                boxes[:, 7].neg_()
+            boxes[:, 8].neg_()
         elif format is BoundingBox3DFormat.XYZLWHQ:
-            for q_idx in _FLIP_NEGATE_Q[axis]:
-                boxes[:, q_idx].neg_()
+            w, x, y, z = boxes[:, 6:10].unbind(-1)
+            if axis == "x":
+                boxes[:, 6:10] = torch.stack([z, -y, -x, w], -1)
+            elif axis == "y":
+                boxes[:, 6:10] = torch.stack([w, -x, y, -z], -1)
+            else:
+                boxes[:, 6:10] = torch.stack([w, -x, -y, z], -1)
 
     return boxes.reshape(shape)
 

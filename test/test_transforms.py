@@ -50,10 +50,6 @@ from vision3d.transforms.functional import (
     translate_3d_camera_extrinsics,
     translate_3d_point_cloud,
 )
-from vision3d.transforms.functional._geometry import (
-    _FLIP_NEGATE_Q,
-    _FLIP_NEGATE_YPR,
-)
 
 ALL_AXES = ["x", "y", "z"]
 
@@ -71,22 +67,18 @@ def _reference_flip_bounding_boxes(
 ) -> torch.Tensor:
     idx = {"x": 0, "y": 1, "z": 2}[axis]
     out = boxes.clone()
-
     if format is BoundingBox3DFormat.XYZXYZ:
         lo, hi = idx, idx + 3
         out[..., lo], out[..., hi] = -boxes[..., hi], -boxes[..., lo]
     else:
         out[..., idx] = -out[..., idx]
-        if format is BoundingBox3DFormat.XYZLWHY:
-            if axis in ("x", "y"):
-                out[..., 6] = -out[..., 6]
-        elif format is BoundingBox3DFormat.XYZLWHYPR:
-            for angle_idx in _FLIP_NEGATE_YPR[axis]:
-                out[..., angle_idx] = -out[..., angle_idx]
-        elif format is BoundingBox3DFormat.XYZLWHQ:
-            for q_idx in _FLIP_NEGATE_Q[axis]:
-                out[..., q_idx] = -out[..., q_idx]
+    return out
 
+
+def _reference_flip_box_rotation(rot: torch.Tensor, axis: str) -> torch.Tensor:
+    out = rot.clone()
+    out[..., ALL_AXES.index(axis), :] *= -1
+    out[..., :, 2 if axis == "z" else 1] *= -1
     return out
 
 
@@ -135,13 +127,25 @@ class TestFlip3DPointCloudKernel:
 
 class TestFlip3DBoundingBoxesKernel:
     @pytest.mark.parametrize("axis", ALL_AXES)
-    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
+    @pytest.mark.parametrize("format", AXIS_ALIGNED_BOX_FORMATS)
     def test_correctness(self, format: BoundingBox3DFormat, axis: str) -> None:
         bbox = make_bounding_boxes_3d(format=format, num_boxes=5)
         raw = bbox.as_subclass(torch.Tensor)
         actual = flip_3d_bounding_boxes(raw, format=format, axis=axis)
         expected = _reference_flip_bounding_boxes(raw, format, axis)
         torch.testing.assert_close(actual, expected)
+
+    @pytest.mark.parametrize("axis", ALL_AXES)
+    @pytest.mark.parametrize("format", ROTATED_BOX_FORMATS)
+    def test_correctness_rotated(self, format: BoundingBox3DFormat, axis: str) -> None:
+        bbox = make_bounding_boxes_3d(format=format, num_boxes=5, dtype=torch.float64)
+        raw = bbox.as_subclass(torch.Tensor)
+        flipped = flip_3d_bounding_boxes(raw, format=format, axis=axis)
+        centers, half_dims, rot = extract_box3d_params(raw, format)
+        actual = extract_box3d_params(flipped, format)
+        expected_centers = _reference_flip_point_cloud(centers, axis)
+        expected_rot = _reference_flip_box_rotation(rot, axis)
+        torch.testing.assert_close(actual, (expected_centers, half_dims, expected_rot))
 
     @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
     def test_dtype_preserved(self, dtype: torch.dtype) -> None:
@@ -183,50 +187,16 @@ class TestFlip3DBoundingBoxesKernel:
         expected = torch.tensor([[-10.0, 2, 3, -1, 20, 30]])
         torch.testing.assert_close(flipped, expected)
 
-    def test_xyzlwhypr_flip_x_negates_yaw_and_pitch(self) -> None:
-        boxes = torch.tensor([[5.0, 10, 15, 4, 6, 8, 0.3, 0.5, 0.7]])
+    @pytest.mark.parametrize(
+        ("yaw", "expected_yaw"), [(0.3, math.pi - 0.3), (-0.3, -math.pi + 0.3)]
+    )
+    def test_xyzlwhy_flip_x_mirrors_yaw(self, yaw: float, expected_yaw: float) -> None:
+        boxes = torch.tensor([[5.0, 10, 15, 4, 6, 8, yaw]])
         flipped = flip_3d_bounding_boxes(
-            boxes, format=BoundingBox3DFormat.XYZLWHYPR, axis="x"
+            boxes, format=BoundingBox3DFormat.XYZLWHY, axis="x"
         )
-        expected = torch.tensor([[-5.0, 10, 15, 4, 6, 8, -0.3, -0.5, 0.7]])
+        expected = torch.tensor([[-5.0, 10, 15, 4, 6, 8, expected_yaw]])
         torch.testing.assert_close(flipped, expected)
-
-    def test_xyzlwhypr_flip_y_negates_yaw_and_roll(self) -> None:
-        boxes = torch.tensor([[5.0, 10, 15, 4, 6, 8, 0.3, 0.5, 0.7]])
-        flipped = flip_3d_bounding_boxes(
-            boxes, format=BoundingBox3DFormat.XYZLWHYPR, axis="y"
-        )
-        expected = torch.tensor([[5.0, -10, 15, 4, 6, 8, -0.3, 0.5, -0.7]])
-        torch.testing.assert_close(flipped, expected)
-
-    def test_xyzlwhypr_flip_z_negates_pitch_and_roll(self) -> None:
-        boxes = torch.tensor([[5.0, 10, 15, 4, 6, 8, 0.3, 0.5, 0.7]])
-        flipped = flip_3d_bounding_boxes(
-            boxes, format=BoundingBox3DFormat.XYZLWHYPR, axis="z"
-        )
-        expected = torch.tensor([[5.0, 10, -15, 4, 6, 8, 0.3, -0.5, -0.7]])
-        torch.testing.assert_close(flipped, expected)
-
-    def test_xyzlwhy_flip_z_keeps_yaw(self) -> None:
-        boxes = torch.tensor([[5.0, 10, 15, 4, 6, 8, 0.3]])
-        flipped = flip_3d_bounding_boxes(
-            boxes, format=BoundingBox3DFormat.XYZLWHY, axis="z"
-        )
-        expected = torch.tensor([[5.0, 10, -15, 4, 6, 8, 0.3]])
-        torch.testing.assert_close(flipped, expected)
-
-    @pytest.mark.parametrize("axis", ALL_AXES)
-    def test_xyzlwhq_flip_reflects_rotation(self, axis: str) -> None:
-        format = BoundingBox3DFormat.XYZLWHQ
-        boxes = make_bounding_boxes_3d(format=format, num_boxes=5, dtype=torch.float64)
-        flipped = flip_3d_bounding_boxes(boxes, format=format, axis=axis)
-        # A reflection S maps a box rotation R to S @ R @ S.
-        reflection = torch.ones(3, dtype=torch.float64)
-        reflection[ALL_AXES.index(axis)] = -1
-        S = torch.diag(reflection)
-        _, _, rot = extract_box3d_params(boxes, format)
-        _, _, rot_flipped = extract_box3d_params(flipped, format)
-        torch.testing.assert_close(rot_flipped, S @ rot @ S)
 
 
 # Functional tests
