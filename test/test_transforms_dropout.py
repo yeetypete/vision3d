@@ -375,11 +375,25 @@ class TestRandomModalityDrop:
         out = RandomModalityDrop(p=1.0)(sample)
         assert out[keep] is sample[keep]
 
-    def test_only_positive_weight_present_still_never_drops_all(self) -> None:
+    def test_empty_point_cloud_not_counted_as_present(self) -> None:
         sample = _bright_fusion_sample()
-        del sample["images"]
-        out = RandomModalityDrop(weights={PointCloud3D: 1.0}, p=1.0)(sample)
-        assert out["points"] is sample["points"]
+        sample["points"] = PointCloud3D(sample["points"][:0])
+        out = RandomModalityDrop(weights={CameraImages: 1.0}, p=1.0)(sample)
+        assert out["images"] is sample["images"]
+
+    @pytest.mark.parametrize(
+        "weights",
+        [
+            {CameraImages: 1, PointCloud3D: 3},
+            {CameraImages: 1e-50, PointCloud3D: 3e-50},
+        ],
+    )
+    def test_int_and_tiny_weights(self, weights: dict[type, float]) -> None:
+        torch.manual_seed(0)
+        sample = _bright_fusion_sample()
+        transform = RandomModalityDrop(weights=weights, p=1.0)
+        drops = [_dropped_modality(sample, transform(sample)) for _ in range(400)]
+        assert 0.18 <= drops.count("camera") / len(drops) <= 0.32
 
     def test_drops_every_input_of_the_modality(self) -> None:
         sample = _bright_fusion_sample()

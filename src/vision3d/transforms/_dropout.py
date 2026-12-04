@@ -192,13 +192,17 @@ class RandomModalityDrop(_RandomApplyTransform):
     detect objects from the remaining modality.
 
     At most one modality is dropped, and only if at least two are present,
-    so a sample never loses all of its inputs. Single-modality samples pass
+    so a sample never loses all of its inputs. A modality counts as present
+    if at least one of its inputs is non-empty. Single-modality samples pass
     through unchanged.
+
+    Apply it after :class:`~vision3d.transforms.CopyPaste3D`, which would
+    paste points back into a dropped point cloud, and near the end of the
+    pipeline.
 
     Args:
         weights: Relative chance of dropping each modality, keyed by tensor
-            type, e.g. ``{CameraImages: 1.0, PointCloud3D: 3.0}``. Weights are
-            renormalized over the modalities present in the sample. Missing
+            type, e.g. ``{CameraImages: 1.0, PointCloud3D: 3.0}``. Missing
             types get weight ``0`` (never dropped). ``None`` (the default)
             gives every modality equal weight.
         p: Probability of dropping a modality. Default: ``0.5``.
@@ -236,14 +240,19 @@ class RandomModalityDrop(_RandomApplyTransform):
             ``None`` if fewer than two modalities are present.
         """
         present = [
-            t for t in _MODALITIES if any(isinstance(inpt, t) for inpt in flat_inputs)
+            t
+            for t in _MODALITIES
+            if any(isinstance(inpt, t) and inpt.shape[0] > 0 for inpt in flat_inputs)
         ]
-        candidates = [t for t in present if self.weights.get(t, 0.0) > 0]
-        if len(present) < 2 or not candidates:
+        # With every modality present, __init__ guarantees a positive weight.
+        if len(present) < len(_MODALITIES):
             return {"drop": None}
-        probs = torch.tensor([self.weights[t] for t in candidates])
+        # float64 accepts int weights and keeps tiny weights from underflowing.
+        probs = torch.tensor(
+            [self.weights.get(t, 0.0) for t in _MODALITIES], dtype=torch.float64
+        )
         index = int(torch.multinomial(probs, 1).item())
-        return {"drop": candidates[index]}
+        return {"drop": _MODALITIES[index]}
 
     @override
     def transform(self, inpt: Any, params: dict[str, Any]) -> Any:
