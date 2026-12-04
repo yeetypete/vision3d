@@ -1,14 +1,21 @@
 """Tests for dropout transforms."""
 
+import math
 from collections.abc import Sequence
+from typing import Any
 
 import pytest
 import torch
 from common_utils import check_transform, make_fusion_sample
 
-from vision3d.tensors import CameraImages
-from vision3d.transforms import RandomCameraDrop
-from vision3d.transforms.functional import drop_cameras, drop_cameras_camera_images
+from vision3d.tensors import CameraImages, PointCloud3D
+from vision3d.transforms import RandomCameraDrop, RandomLidarSectorDrop
+from vision3d.transforms.functional import (
+    crop_sector_points,
+    crop_sector_points_point_cloud,
+    drop_cameras,
+    drop_cameras_camera_images,
+)
 
 
 def _dropped(images: torch.Tensor) -> torch.Tensor:
@@ -105,3 +112,160 @@ class TestRandomCameraDrop:
     def test_invalid_num_cameras(self, num_cameras: object) -> None:
         with pytest.raises(ValueError, match="num_cameras"):
             RandomCameraDrop(num_cameras=num_cameras)  # type: ignore[arg-type]
+
+
+_Z = torch.tensor([0.0, 0.0, 1.0])
+
+
+def _ring(num_points: int = 360) -> torch.Tensor:
+    """Build points on a unit ring around Z at random heights.
+
+    Returns:
+        Points ``[num_points, 4]``, ``1°`` apart for the default size. The
+        last column is the point's index, to track points through a crop.
+    """
+    theta = torch.arange(num_points) * (2 * math.pi / num_points)
+    z = torch.randn(num_points)
+    index = torch.arange(num_points, dtype=torch.float32)
+    return torch.stack([theta.cos(), theta.sin(), z, index], dim=1)
+
+
+class TestCropSectorPointsKernel:
+    @pytest.mark.parametrize("center", [-3.0, 0.0, 1.0, math.pi])
+    def test_keeps_window_fraction(self, center: float) -> None:
+        out = crop_sector_points_point_cloud(
+            _ring(), axis=_Z, center=center, fov=math.pi / 2
+        )
+        assert 89 <= out.shape[0] <= 91
+
+    def test_kept_points_form_one_window(self) -> None:
+        fov = math.pi / 3
+        out = crop_sector_points_point_cloud(_ring(), axis=_Z, center=0.5, fov=fov)
+        xy = out[:, :2]
+        mean = xy.mean(dim=0)
+        cos = xy @ (mean / mean.norm())
+        assert (cos >= math.cos(fov / 2) - 1e-5).all()
+
+    def test_invert_is_complement(self) -> None:
+        points = _ring()
+        kept = crop_sector_points_point_cloud(points, axis=_Z, center=1.0, fov=2.0)
+        dropped = crop_sector_points_point_cloud(
+            points, axis=_Z, center=1.0, fov=2.0, invert=True
+        )
+        ids = torch.cat([kept[:, 3], dropped[:, 3]]).sort().values
+        assert torch.equal(ids, points[:, 3])
+
+    def test_keeps_features(self) -> None:
+        points = _ring()
+        out = crop_sector_points_point_cloud(points, axis=_Z, center=0.0, fov=1.0)
+        assert out.shape[1] == points.shape[1]
+        assert torch.equal(out, points[out[:, 3].long()])
+
+    def test_position_along_axis_does_not_matter(self) -> None:
+        points = _ring()
+        shifted = points.clone()
+        shifted[:, 2] += 100.0
+        out = crop_sector_points_point_cloud(points, axis=_Z, center=2.0, fov=1.0)
+        out_shifted = crop_sector_points_point_cloud(
+            shifted, axis=_Z, center=2.0, fov=1.0
+        )
+        assert torch.equal(out[:, 3], out_shifted[:, 3])
+
+    def test_non_z_axis(self) -> None:
+        # The same ring, rotated so it lies around the X axis.
+        points = _ring()[:, [2, 0, 1, 3]]
+        out = crop_sector_points_point_cloud(
+            points, axis=torch.tensor([1.0, 0.0, 0.0]), center=0.0, fov=math.pi / 2
+        )
+        assert 89 <= out.shape[0] <= 91
+
+    def test_axis_need_not_be_normalized(self) -> None:
+        points = _ring()
+        out = crop_sector_points_point_cloud(points, axis=_Z, center=1.0, fov=1.0)
+        out_scaled = crop_sector_points_point_cloud(
+            points, axis=_Z * 5, center=1.0, fov=1.0
+        )
+        assert torch.equal(out, out_scaled)
+
+    def test_points_on_axis_are_kept(self) -> None:
+        points = torch.tensor([[0.0, 0.0, 1.0], [0.0, 0.0, -3.0]])
+        out = crop_sector_points_point_cloud(points, axis=_Z, center=0.0, fov=0.1)
+        assert out.shape[0] == 2
+
+    def test_full_fov_keeps_all_and_invert_drops_all(self) -> None:
+        points = _ring()
+        full = crop_sector_points_point_cloud(
+            points, axis=_Z, center=0.0, fov=2 * math.pi
+        )
+        empty = crop_sector_points_point_cloud(
+            points, axis=_Z, center=0.0, fov=2 * math.pi, invert=True
+        )
+        assert torch.equal(full, points)
+        assert empty.shape == (0, points.shape[1])
+
+    def test_dispatcher_keeps_type(self) -> None:
+        out = crop_sector_points(PointCloud3D(_ring()), axis=_Z, center=0.0, fov=1.0)
+        assert isinstance(out, PointCloud3D)
+
+    def test_dispatcher_rejects_plain_tensor(self) -> None:
+        with pytest.raises(TypeError):
+            crop_sector_points(_ring(), axis=_Z, center=0.0, fov=1.0)
+
+
+class TestRandomLidarSectorDrop:
+    def test_check_transform(self) -> None:
+        check_transform(RandomLidarSectorDrop(p=1.0), make_fusion_sample())
+
+    def test_crops_points(self) -> None:
+        sample = {"points": PointCloud3D(_ring())}
+        out = RandomLidarSectorDrop(fov_range=math.pi / 2, p=1.0)(sample)
+        assert isinstance(out["points"], PointCloud3D)
+        assert 89 <= out["points"].shape[0] <= 91
+
+    def test_fov_range_sampled(self) -> None:
+        torch.manual_seed(0)
+        sample = {"points": PointCloud3D(_ring())}
+        transform = RandomLidarSectorDrop(fov_range=(math.pi / 3, math.pi), p=1.0)
+        counts = {transform(sample)["points"].shape[0] for _ in range(20)}
+        assert len(counts) > 1
+        assert all(59 <= c <= 181 for c in counts)
+
+    def test_invert_is_complement(self) -> None:
+        sample = {"points": PointCloud3D(_ring())}
+        torch.manual_seed(0)
+        kept = RandomLidarSectorDrop(p=1.0)(sample)["points"]
+        torch.manual_seed(0)
+        dropped = RandomLidarSectorDrop(invert=True, p=1.0)(sample)["points"]
+        assert kept.shape[0] + dropped.shape[0] == 360
+
+    def test_other_inputs_untouched(self) -> None:
+        sample = make_fusion_sample()
+        out = RandomLidarSectorDrop(p=1.0)(sample)
+        for key in ("boxes", "labels", "images", "extrinsics", "intrinsics"):
+            assert out[key] is sample[key]
+
+    def test_p_zero_is_identity(self) -> None:
+        sample = {"points": PointCloud3D(_ring())}
+        out = RandomLidarSectorDrop(p=0.0)(sample)
+        assert torch.equal(out["points"], sample["points"])
+
+    def test_shared_window_across_point_clouds(self) -> None:
+        points = PointCloud3D(_ring())
+        sample = {"points": points, "sweep": points.clone()}
+        out = RandomLidarSectorDrop(p=1.0)(sample)
+        assert torch.equal(out["points"], out["sweep"])
+
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"fov_range": 0.0}, "fov_range"),
+            ({"fov_range": (2.0, 1.0)}, "fov_range"),
+            ({"fov_range": 7.0}, "fov_range"),
+            ({"fov_range": (1.0, 2.0, 3.0)}, "fov_range"),
+            ({"axis": (0.0, 1.0)}, "axis"),
+            ({"axis": (0.0, 0.0, 0.0)}, "axis"),
+        ],
+    )
+    def test_invalid_args(self, kwargs: dict[str, Any], match: str) -> None:
+        with pytest.raises(ValueError, match=match):
+            RandomLidarSectorDrop(**kwargs)

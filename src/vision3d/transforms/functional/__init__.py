@@ -12,7 +12,12 @@ from ._camera import (
     vertical_flip_camera_extrinsics,
     vertical_flip_camera_intrinsics,
 )
-from ._dropout import drop_cameras, drop_cameras_camera_images
+from ._dropout import (
+    crop_sector_points,
+    crop_sector_points_point_cloud,
+    drop_cameras,
+    drop_cameras_camera_images,
+)
 from ._geometry import (
     flip_3d,
     flip_3d_bounding_boxes,
@@ -48,6 +53,8 @@ from ._registry import register_kernel
 __all__ = [
     "center_crop_camera_intrinsics",
     "crop_camera_intrinsics",
+    "crop_sector_points",
+    "crop_sector_points_point_cloud",
     "drop_cameras",
     "drop_cameras_camera_images",
     "flip_3d",
