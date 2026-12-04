@@ -161,6 +161,17 @@ class TestBox3dIouFull9DOF:
         iou_q = box3d_iou(b_q, b_q.flip(0), BoundingBox3DFormat.XYZLWHQ)
         torch.testing.assert_close(iou_q, iou_ypr)
 
+    def test_zero_quaternion_matches_identity(self) -> None:
+        # Zero-padded boxes should behave like identity-rotation boxes.
+        b_zero = torch.tensor([[0.0, 0, 0, 2, 1, 1, 0, 0, 0, 0]])
+        b_identity = torch.tensor([[0.0, 0, 0, 2, 1, 1, 1, 0, 0, 0]])
+        other = torch.tensor([[0.5, 0, 0, 2, 1, 1, 1, 0, 0, 0]])
+        iou_self = box3d_iou(b_zero, b_zero, BoundingBox3DFormat.XYZLWHQ)
+        assert abs(iou_self.item() - 1.0) < _IDENTITY_TOL
+        iou_zero = box3d_iou(b_zero, other, BoundingBox3DFormat.XYZLWHQ)
+        iou_identity = box3d_iou(b_identity, other, BoundingBox3DFormat.XYZLWHQ)
+        torch.testing.assert_close(iou_zero, iou_identity)
+
 
 class TestBox3dIouProperties:
     def test_pairwise_shape(self) -> None:

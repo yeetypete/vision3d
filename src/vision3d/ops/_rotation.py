@@ -6,6 +6,7 @@ Quaternions are Hamilton quaternions stored scalar first as ``(w, x, y, z)``.
 import math
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor
 
 # Treat pitch within this many radians of ±pi/2 as gimbal locked.
@@ -99,6 +100,22 @@ def _euler_to_quaternion(angles: Tensor) -> Tensor:
     )
 
 
+def _zero_quaternion_to_identity(q: Tensor) -> Tensor:
+    """Replace all-zero quaternions with the identity ``(1, 0, 0, 0)``.
+
+    Zero padding has no defined rotation. Mapping it to the identity matches
+    zero Euler angles and keeps any conversions free of NaN.
+
+    Args:
+        q: Quaternions ``[..., 4]``.
+
+    Returns:
+        Quaternions ``[..., 4]`` with all-zero rows set to the identity.
+    """
+    is_zero = (q == 0).all(-1, keepdim=True)
+    return torch.where(is_zero, q.new_tensor([1.0, 0.0, 0.0, 0.0]), q)
+
+
 def _quaternion_to_euler(q: Tensor) -> Tensor:
     """Convert quaternions ``(w, x, y, z)`` to intrinsic Tait-Bryan ZY'X'' angles.
 
@@ -113,7 +130,7 @@ def _quaternion_to_euler(q: Tensor) -> Tensor:
         Angles ``[..., 3]`` as ``(yaw, pitch, roll)`` in radians, with yaw and
         roll in ``(-pi, pi]`` and pitch in ``[-pi/2, pi/2]``.
     """
-    w, x, y, z = q.unbind(-1)
+    w, x, y, z = _zero_quaternion_to_identity(q).unbind(-1)
     # Permute quaternion elements as in the paper. Theta is pitch + pi/2.
     a = w - y
     b = x + z
@@ -147,19 +164,19 @@ def _quaternion_to_rotation_matrix(rotation_wxyz: Tensor) -> Tensor:
     Returns:
         Rotation matrices ``[..., 3, 3]``.
     """
-    w, x, y, z = rotation_wxyz.unbind(-1)
-    s = 2 / (rotation_wxyz * rotation_wxyz).sum(-1)
+    q = _zero_quaternion_to_identity(rotation_wxyz)
+    w, x, y, z = F.normalize(q, dim=-1).unbind(-1)
     return torch.stack(
         [
-            1 - s * (y * y + z * z),
-            s * (x * y - w * z),
-            s * (x * z + w * y),
-            s * (x * y + w * z),
-            1 - s * (x * x + z * z),
-            s * (y * z - w * x),
-            s * (x * z - w * y),
-            s * (y * z + w * x),
-            1 - s * (x * x + y * y),
+            1 - 2 * (y * y + z * z),
+            2 * (x * y - w * z),
+            2 * (x * z + w * y),
+            2 * (x * y + w * z),
+            1 - 2 * (x * x + z * z),
+            2 * (y * z - w * x),
+            2 * (x * z - w * y),
+            2 * (y * z + w * x),
+            1 - 2 * (x * x + y * y),
         ],
         dim=-1,
     ).unflatten(-1, (3, 3))

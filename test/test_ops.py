@@ -102,6 +102,11 @@ class TestBox3dConvert:
         expected = torch.tensor([center_size + rotation], dtype=torch.float64)
         torch.testing.assert_close(out, expected)
 
+    def test_zero_quaternion_to_zero_angles(self) -> None:
+        boxes = torch.tensor([[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.0, 0.0, 0.0, 0.0]])
+        out = box3d_convert(boxes, _F.XYZLWHQ, _F.XYZLWHYPR)
+        torch.testing.assert_close(out, torch.tensor([[1.0, 2, 3, 4, 5, 6, 0, 0, 0]]))
+
     def test_widening_batch_dims(self) -> None:
         boxes = torch.rand(2, 3, 7)
         out = box3d_convert(boxes, _F.XYZLWHY, _F.XYZLWHQ)
