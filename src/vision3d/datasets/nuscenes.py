@@ -33,7 +33,7 @@ from torchvision.tv_tensors._dataset_wrapper import parse_target_keys
 
 from vision3d.datasets import FusionInputs, SampleTargets
 from vision3d.ops import accumulate_sweeps
-from vision3d.ops._rotation import _quaternion_to_rotation_matrix
+from vision3d.ops._rotation import _quaternion_to_rotation_matrix, _wrap_angle
 from vision3d.tensors import (
     BoundingBox3DFormat,
     BoundingBoxes3D,
@@ -1969,9 +1969,12 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
                 "labels": torch.zeros(0, dtype=torch.int64),
             }
 
+        boxes_tensor = torch.tensor(boxes, dtype=torch.float32)
+        # Wrap after cast, which can round yaw down to -pi.
+        boxes_tensor[:, 6] = _wrap_angle(boxes_tensor[:, 6])
         return {
             "boxes": BoundingBoxes3D(
-                torch.tensor(boxes, dtype=torch.float32),
+                boxes_tensor,
                 format=BoundingBox3DFormat.XYZLWHY,
             ),
             "labels": torch.tensor(label_ids, dtype=torch.int64),

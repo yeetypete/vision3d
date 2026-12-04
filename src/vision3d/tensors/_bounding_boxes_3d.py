@@ -18,9 +18,9 @@ class BoundingBox3DFormat(Enum):
     * ``h`` (height) = extent along **Z** (vertical axis, ``dz``)
 
     Euler angle formats use intrinsic Tait-Bryan ZY'X'' angles (yaw, pitch,
-    roll) in radians, with yaw and roll in ``[-pi, pi]`` and pitch in
-    ``[-pi/2, pi/2]``. ``XYZLWHQ`` stores the rotation as a unit Hamilton
-    quaternion with the scalar first.
+    roll) in radians, by convention with yaw and roll in ``(-pi, pi]`` and
+    pitch in ``[-pi/2, pi/2]``. ``XYZLWHQ`` stores the rotation as a unit
+    Hamilton quaternion with the scalar first.
 
     Available formats are:
 

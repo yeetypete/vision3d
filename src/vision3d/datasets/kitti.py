@@ -19,6 +19,7 @@ from torchvision.tv_tensors._dataset_wrapper import parse_target_keys
 
 from vision3d.datasets import FusionInputs, SampleTargets
 from vision3d.ops import points_in_image
+from vision3d.ops._rotation import _wrap_angle
 from vision3d.tensors import (
     BoundingBox3DFormat,
     BoundingBoxes3D,
@@ -407,7 +408,7 @@ def _cam_to_lidar_boxes(boxes_cam: Tensor, extrinsics: Tensor) -> Tensor:
 
     # Rotation: KITTI rotation_y is around camera Y (pointing down)
     # In lidar frame, yaw is around Z (pointing up)
-    yaw = -ry - np.pi / 2
+    yaw = _wrap_angle(-ry - np.pi / 2)
 
     return torch.stack(
         [

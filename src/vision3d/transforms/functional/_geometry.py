@@ -14,6 +14,7 @@ from vision3d.ops._rotation import (
     _quaternion_multiply,
     _quaternion_to_euler,
     _rotation_matrix_to_quaternion,
+    _wrap_angle,
 )
 from vision3d.tensors import (
     BoundingBox3DFormat,
@@ -76,10 +77,9 @@ def _flip_yaw(yaw: Tensor, axis: str) -> Tensor:
     """Return the yaw of a box heading mirrored along ``axis``."""
     if axis == "x":
         # Heading (cos, sin) mirrors to (-cos, sin), which is pi - yaw.
-        # Wrap to [-pi, pi].
-        return torch.remainder(-yaw, 2 * math.pi) - math.pi
+        return _wrap_angle(math.pi - yaw)
     if axis == "y":
-        return -yaw
+        return _wrap_angle(-yaw)
     return yaw
 
 
@@ -123,7 +123,7 @@ def flip_3d_bounding_boxes(
         if format is BoundingBox3DFormat.XYZLWHYPR:
             if axis == "z":
                 boxes[:, 7].neg_()
-            boxes[:, 8].neg_()
+            boxes[:, 8] = _wrap_angle(-boxes[:, 8])
         elif format is BoundingBox3DFormat.XYZLWHQ:
             w, x, y, z = boxes[:, 6:10].unbind(-1)
             if axis == "x":
@@ -436,7 +436,7 @@ def rotate_3d_bounding_boxes(
         yaw_delta = math.atan2(
             rotation_matrix[1, 0].item(), rotation_matrix[0, 0].item()
         )
-        boxes[..., 6] += yaw_delta
+        boxes[..., 6] = _wrap_angle(boxes[..., 6] + yaw_delta)
     elif format is BoundingBox3DFormat.XYZLWHYPR:
         q = _quaternion_multiply(q_rot, _euler_to_quaternion(boxes[..., 6:9]))
         boxes[..., 6:9] = _quaternion_to_euler(q)

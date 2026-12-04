@@ -18,6 +18,7 @@ from vision3d.ops._rotation import (
     _quaternion_to_euler,
     _quaternion_to_rotation_matrix,
     _rotation_matrix_to_quaternion,
+    _wrap_angle,
 )
 
 _unit_floats = st.floats(
@@ -112,6 +113,32 @@ class TestEulerToQuaternion:
         )
 
 
+class TestWrapAngle:
+    @pytest.mark.parametrize("angle", [math.pi, -math.pi])
+    def test_pi_endpoints(self, angle: float) -> None:
+        actual = _wrap_angle(torch.tensor(angle, dtype=torch.float64))
+        torch.testing.assert_close(actual, torch.tensor(math.pi, dtype=torch.float64))
+
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+    def test_in_range_unchanged(self, dtype: torch.dtype) -> None:
+        angle = torch.tensor([-3.0, -0.3, 1e-8, 0.3, 2.0, math.pi], dtype=dtype)
+        assert torch.equal(_wrap_angle(angle), angle)
+
+    def test_just_above_pi(self) -> None:
+        # Taking a naive remainder rounds this down to -pi.
+        pi = torch.tensor(math.pi, dtype=torch.float64)
+        assert -math.pi < _wrap_angle(torch.nextafter(pi, pi + 1)) <= math.pi
+
+    @settings(deadline=None)
+    @given(angle=st.floats(min_value=-100.0, max_value=100.0, allow_nan=False))
+    def test_range_and_equivalence(self, angle: float) -> None:
+        angle_t = torch.tensor(angle, dtype=torch.float64)
+        wrapped = _wrap_angle(angle_t)
+        assert -math.pi < wrapped <= math.pi
+        torch.testing.assert_close(torch.cos(wrapped), torch.cos(angle_t))
+        torch.testing.assert_close(torch.sin(wrapped), torch.sin(angle_t))
+
+
 class TestQuaternionToEuler:
     @settings(deadline=None)
     @given(yaw=_angle, pitch=_pitch, roll=_angle)
@@ -119,7 +146,7 @@ class TestQuaternionToEuler:
         angles = torch.tensor([yaw, pitch, roll], dtype=torch.float64)
         recovered = _quaternion_to_euler(_euler_to_quaternion(angles))
         # Wrap the difference since -pi and pi are the same angle.
-        diff = torch.remainder(recovered - angles + math.pi, 2 * math.pi) - math.pi
+        diff = _wrap_angle(recovered - angles)
         torch.testing.assert_close(diff, torch.zeros_like(diff))
 
     @settings(deadline=None)
@@ -127,7 +154,7 @@ class TestQuaternionToEuler:
     def test_preserves_rotation(self, components: list[float]) -> None:
         q = _unit_quaternion(components)
         angles = _quaternion_to_euler(q)
-        assert bool((angles.abs() <= math.pi).all())
+        assert bool(((angles > -math.pi) & (angles <= math.pi)).all())
         assert abs(float(angles[1])) <= math.pi / 2
         # Gimbal lock has its own tests.
         assume(abs(float(angles[1])) < math.pi / 2 - _GIMBAL_LOCK_EPS)

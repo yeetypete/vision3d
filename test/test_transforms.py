@@ -198,6 +198,14 @@ class TestFlip3DBoundingBoxesKernel:
         expected = torch.tensor([[-5.0, 10, 15, 4, 6, 8, expected_yaw]])
         torch.testing.assert_close(flipped, expected)
 
+    def test_xyzlwhypr_flip_wraps_angles(self) -> None:
+        # A y flip negates yaw and roll, and their -pi wraps back to pi.
+        boxes = torch.tensor([[5.0, 10, 15, 4, 6, 8, math.pi, 0.5, math.pi]])
+        flipped = flip_3d_bounding_boxes(
+            boxes, format=BoundingBox3DFormat.XYZLWHYPR, axis="y"
+        )
+        torch.testing.assert_close(flipped[:, 6:], boxes[:, 6:])
+
 
 # Functional tests
 class TestFlip3DDispatch:
@@ -648,6 +656,15 @@ class TestRotate3DBoundingBoxesKernel:
         torch.testing.assert_close(
             actual[0, 6], torch.tensor(angle), atol=1e-6, rtol=1e-6
         )
+
+    def test_yaw_wrapped_for_xyzlwhy(self) -> None:
+        boxes = torch.tensor([[5.0, 10, 0, 4, 2, 1.5, 3.0]])
+        actual = rotate_3d_bounding_boxes(
+            boxes,
+            format=BoundingBox3DFormat.XYZLWHY,
+            rotation_matrix=_make_z_rotation(0.5),
+        )
+        torch.testing.assert_close(actual[0, 6], torch.tensor(3.5 - 2 * math.pi))
 
     def test_dimensions_unchanged(self) -> None:
         bbox = make_bounding_boxes_3d(format=BoundingBox3DFormat.XYZLWHYPR, num_boxes=3)
