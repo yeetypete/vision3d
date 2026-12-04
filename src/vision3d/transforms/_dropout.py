@@ -8,7 +8,7 @@ import torch
 from vision3d.tensors import CameraImages, PointCloud3D
 
 from ._transform import _RandomApplyTransform
-from .functional._dropout import crop_sector_points, drop_cameras
+from .functional._dropout import crop_sector_points, drop_cameras, drop_points
 
 
 class RandomCameraDrop(_RandomApplyTransform):
@@ -175,3 +175,96 @@ class RandomLidarSectorDrop(_RandomApplyTransform):
             fov=params["fov"],
             invert=self.invert,
         )
+
+
+#: Tensor types :class:`RandomModalityDrop` treats as modalities.
+_MODALITIES: tuple[type, ...] = (CameraImages, PointCloud3D)
+
+
+class RandomModalityDrop(_RandomApplyTransform):
+    """Drop one whole modality with probability ``p``.
+
+    The modalities are :class:`~vision3d.tensors.CameraImages` (all cameras
+    are zero-filled, so the shape is unchanged) and
+    :class:`~vision3d.tensors.PointCloud3D` (emptied to ``[0, C]``). Every
+    input of the dropped modality is dropped. Boxes, labels, camera
+    parameters and other inputs pass through unchanged, so the model must
+    detect objects from the remaining modality.
+
+    At most one modality is dropped, and only if at least two are present,
+    so a sample never loses all of its inputs. A modality counts as present
+    if at least one of its inputs is non-empty. Single-modality samples pass
+    through unchanged.
+
+    Apply it after :class:`~vision3d.transforms.CopyPaste3D`, which would
+    paste points back into a dropped point cloud, and near the end of the
+    pipeline.
+
+    Args:
+        weights: Relative chance of dropping each modality, keyed by tensor
+            type, e.g. ``{CameraImages: 1.0, PointCloud3D: 3.0}``. Missing
+            types get weight ``0`` (never dropped). ``None`` (the default)
+            gives every modality equal weight.
+        p: Probability of dropping a modality. Default: ``0.5``.
+    """
+
+    _transformed_types = _MODALITIES
+
+    def __init__(
+        self,
+        weights: dict[type, float] | None = None,
+        p: float = 0.5,
+    ) -> None:
+        super().__init__(p=p)
+        if weights is None:
+            weights = dict.fromkeys(_MODALITIES, 1.0)
+        unknown = [t for t in weights if t not in _MODALITIES]
+        if unknown:
+            names = ", ".join(getattr(t, "__name__", repr(t)) for t in unknown)
+            msg = f"weights keys must be CameraImages or PointCloud3D, got {names}."
+            raise ValueError(msg)
+        if any(w < 0 for w in weights.values()):
+            msg = f"weights must be non-negative, got {weights}."
+            raise ValueError(msg)
+        if not any(w > 0 for w in weights.values()):
+            msg = "weights must contain at least one positive value."
+            raise ValueError(msg)
+        self.weights = dict(weights)
+
+    @override
+    def make_params(self, flat_inputs: list[Any]) -> dict[str, Any]:
+        """Sample which modality to drop.
+
+        Returns:
+            Dict with ``"drop"`` key containing the tensor type to drop, or
+            ``None`` if fewer than two modalities are present.
+        """
+        present = [
+            t
+            for t in _MODALITIES
+            if any(isinstance(inpt, t) and inpt.shape[0] > 0 for inpt in flat_inputs)
+        ]
+        # With every modality present, __init__ guarantees a positive weight.
+        if len(present) < len(_MODALITIES):
+            return {"drop": None}
+        # float64 accepts int weights and keeps tiny weights from underflowing.
+        probs = torch.tensor(
+            [self.weights.get(t, 0.0) for t in _MODALITIES], dtype=torch.float64
+        )
+        index = int(torch.multinomial(probs, 1).item())
+        return {"drop": _MODALITIES[index]}
+
+    @override
+    def transform(self, inpt: Any, params: dict[str, Any]) -> Any:
+        """Drop the input if it belongs to the sampled modality.
+
+        Returns:
+            Zero-filled images, an empty point cloud, or the input unchanged.
+        """
+        drop = params["drop"]
+        if drop is None or not isinstance(inpt, drop):
+            return inpt
+        if drop is CameraImages:
+            indices = list(range(inpt.shape[0]))
+            return self._call_kernel(drop_cameras, inpt, indices=indices)
+        return self._call_kernel(drop_points, inpt)
