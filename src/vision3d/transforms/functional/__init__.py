@@ -40,6 +40,7 @@ from ._geometry import (
     vertical_flip_point_cloud_3d,
 )
 from ._grid import resample_grid, resample_grid_mask_3d
+from ._meta import convert_bounding_box_3d_format
 from ._point_cloud import (
     jitter_points,
     jitter_points_point_cloud,
@@ -52,6 +53,7 @@ from ._registry import register_kernel
 
 __all__ = [
     "center_crop_camera_intrinsics",
+    "convert_bounding_box_3d_format",
     "crop_camera_intrinsics",
     "crop_sector_points",
     "crop_sector_points_point_cloud",
