@@ -12,6 +12,23 @@ from torch import Tensor
 _GIMBAL_LOCK_EPS = 1e-7
 
 
+def _wrap_angle(angle: Tensor) -> Tensor:
+    """Wrap angles in radians to ``(-pi, pi]``.
+
+    Args:
+        angle: Angles of any shape.
+
+    Returns:
+        Wrapped angles with the same shape.
+    """
+    # Pass in-range angles through.
+    in_range = (angle > -math.pi) & (angle <= math.pi)
+    wrapped = math.pi - torch.remainder(math.pi - angle, 2 * math.pi)
+    # Rounding can return -pi.
+    wrapped = torch.where(wrapped <= -math.pi, wrapped + 2 * math.pi, wrapped)
+    return torch.where(in_range, angle, wrapped)
+
+
 def _quaternion_multiply(p: Tensor, q: Tensor) -> Tensor:
     """Compute the Hamilton product ``p * q`` of quaternions ``(w, x, y, z)``.
 
@@ -94,7 +111,7 @@ def _quaternion_to_euler(q: Tensor) -> Tensor:
 
     Returns:
         Angles ``[..., 3]`` as ``(yaw, pitch, roll)`` in radians, with yaw and
-        roll in ``[-pi, pi]`` and pitch in ``[-pi/2, pi/2]``.
+        roll in ``(-pi, pi]`` and pitch in ``[-pi/2, pi/2]``.
     """
     w, x, y, z = q.unbind(-1)
     # Permute quaternion elements as in the paper. Theta is pitch + pi/2.
@@ -118,7 +135,7 @@ def _quaternion_to_euler(q: Tensor) -> Tensor:
         locked_neg | locked_pos, torch.zeros_like(theta), half_sum - half_diff
     )
     angles = torch.stack([yaw, theta - math.pi / 2, roll], dim=-1)
-    return torch.remainder(angles + math.pi, 2 * math.pi) - math.pi
+    return _wrap_angle(angles)
 
 
 def _quaternion_to_rotation_matrix(rotation_wxyz: Tensor) -> Tensor:

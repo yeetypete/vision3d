@@ -186,6 +186,19 @@ class TestKitti3DGetItem:
         # After conversion, lidar X should be roughly camera Z (~8.4).
         assert boxes[0, 0].abs() > 5.0
 
+    def test_yaw_wrapped(self, kitti_root: Path) -> None:
+        label_path = (
+            kitti_root / "Kitti3D" / "raw" / "training" / "label_2" / "000000.txt"
+        )
+        # rotation_y = 3 maps to yaw = -3 - pi/2, outside (-pi, pi].
+        label_path.write_text(_KITTI_LABEL_000000.replace(" 0.01\n", " 3.00\n"))
+
+        ds = Kitti3D(kitti_root, train=True)
+        _, targets = ds[0]
+        assert targets is not None
+        expected = torch.tensor(1.5 * np.pi - 3.0, dtype=torch.float32)
+        torch.testing.assert_close(targets["boxes"][0, 6], expected)
+
     def test_dontcare_filtered(self, kitti_root: Path) -> None:
         label_path = (
             kitti_root / "Kitti3D" / "raw" / "training" / "label_2" / "000000.txt"
