@@ -54,6 +54,14 @@ class TestRotationMatrixConversions:
         back = _rotation_matrix_to_quaternion(ref)
         torch.testing.assert_close(back * torch.sign(back @ q), q)
 
+    @pytest.mark.parametrize("dtype", [torch.float16, torch.float32, torch.float64])
+    def test_zero_quaternion_is_identity(self, dtype: torch.dtype) -> None:
+        # Zero padding must not produce NaN.
+        q = torch.zeros(2, 4, dtype=dtype)
+        torch.testing.assert_close(
+            _quaternion_to_rotation_matrix(q), torch.eye(3, dtype=dtype).expand(2, 3, 3)
+        )
+
 
 class TestQuaternionMultiply:
     @settings(deadline=None)
@@ -187,4 +195,11 @@ class TestQuaternionToEuler:
         expected_yaw = yaw - math.copysign(roll, pitch)
         torch.testing.assert_close(
             recovered, torch.tensor([expected_yaw, pitch, 0.0], dtype=dtype)
+        )
+
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+    def test_zero_quaternion_is_identity(self, dtype: torch.dtype) -> None:
+        q = torch.zeros(2, 4, dtype=dtype)
+        torch.testing.assert_close(
+            _quaternion_to_euler(q), torch.zeros(2, 3, dtype=dtype)
         )
