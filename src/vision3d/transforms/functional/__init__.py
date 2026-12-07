@@ -17,6 +17,8 @@ from ._dropout import (
     crop_sector_points_point_cloud,
     drop_cameras,
     drop_cameras_camera_images,
+    drop_points,
+    drop_points_point_cloud,
 )
 from ._geometry import (
     flip_3d,
@@ -59,6 +61,8 @@ __all__ = [
     "crop_sector_points_point_cloud",
     "drop_cameras",
     "drop_cameras_camera_images",
+    "drop_points",
+    "drop_points_point_cloud",
     "flip_3d",
     "flip_3d_bounding_boxes",
     "flip_3d_point_cloud",

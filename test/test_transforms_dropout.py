@@ -9,12 +9,18 @@ import torch
 from common_utils import check_transform, make_fusion_sample
 
 from vision3d.tensors import CameraImages, PointCloud3D
-from vision3d.transforms import RandomCameraDrop, RandomLidarSectorDrop
+from vision3d.transforms import (
+    RandomCameraDrop,
+    RandomLidarSectorDrop,
+    RandomModalityDrop,
+)
 from vision3d.transforms.functional import (
     crop_sector_points,
     crop_sector_points_point_cloud,
     drop_cameras,
     drop_cameras_camera_images,
+    drop_points,
+    drop_points_point_cloud,
 )
 
 
@@ -269,3 +275,158 @@ class TestRandomLidarSectorDrop:
     def test_invalid_args(self, kwargs: dict[str, Any], match: str) -> None:
         with pytest.raises(ValueError, match=match):
             RandomLidarSectorDrop(**kwargs)
+
+
+class TestDropPointsKernel:
+    def test_returns_empty_with_same_columns(self) -> None:
+        points = torch.randn(50, 5, dtype=torch.float64)
+        out = drop_points_point_cloud(points)
+        assert out.shape == (0, 5)
+        assert out.dtype == points.dtype
+
+    def test_does_not_modify_input(self) -> None:
+        points = torch.randn(50, 4)
+        original = points.clone()
+        drop_points_point_cloud(points)
+        assert torch.equal(points, original)
+
+    def test_dispatcher_keeps_type(self) -> None:
+        out = drop_points(PointCloud3D(torch.randn(10, 4)))
+        assert isinstance(out, PointCloud3D)
+        assert out.shape == (0, 4)
+
+    def test_dispatcher_rejects_plain_tensor(self) -> None:
+        with pytest.raises(TypeError):
+            drop_points(torch.randn(10, 4))
+
+
+def _bright_fusion_sample() -> dict[str, Any]:
+    """Build a fusion sample whose images contain no zero pixels.
+
+    Returns:
+        Fusion sample from :func:`make_fusion_sample`, with images offset so
+        a zero-filled camera is unambiguous.
+    """
+    sample = make_fusion_sample()
+    sample["images"] = CameraImages(sample["images"] + 1.0)
+    return sample
+
+
+def _dropped_modality(sample: dict[str, Any], out: dict[str, Any]) -> str | None:
+    """Return which modality ``out`` dropped relative to ``sample``.
+
+    Returns:
+        ``"camera"``, ``"lidar"``, or ``None`` if nothing was dropped.
+    """
+    cameras_dropped = bool(_dropped(out["images"]).all())
+    points_dropped = out["points"].shape[0] == 0
+    assert not (cameras_dropped and points_dropped)
+    if cameras_dropped:
+        assert out["points"] is sample["points"]
+        return "camera"
+    if points_dropped:
+        assert out["images"] is sample["images"]
+        return "lidar"
+    return None
+
+
+class TestRandomModalityDrop:
+    def test_check_transform(self) -> None:
+        check_transform(RandomModalityDrop(p=1.0), make_fusion_sample())
+
+    def test_drops_exactly_one_modality(self) -> None:
+        torch.manual_seed(0)
+        sample = _bright_fusion_sample()
+        transform = RandomModalityDrop(p=1.0)
+        seen = {_dropped_modality(sample, transform(sample)) for _ in range(50)}
+        assert seen == {"camera", "lidar"}
+
+    def test_dropped_inputs_keep_shape_and_type(self) -> None:
+        sample = _bright_fusion_sample()
+        out = RandomModalityDrop(weights={CameraImages: 1.0}, p=1.0)(sample)
+        assert isinstance(out["images"], CameraImages)
+        assert out["images"].shape == sample["images"].shape
+        out = RandomModalityDrop(weights={PointCloud3D: 1.0}, p=1.0)(sample)
+        assert isinstance(out["points"], PointCloud3D)
+        assert out["points"].shape == (0, sample["points"].shape[1])
+
+    def test_weights_split(self) -> None:
+        torch.manual_seed(0)
+        sample = _bright_fusion_sample()
+        transform = RandomModalityDrop(
+            weights={CameraImages: 1.0, PointCloud3D: 3.0}, p=1.0
+        )
+        drops = [_dropped_modality(sample, transform(sample)) for _ in range(400)]
+        assert 0.18 <= drops.count("camera") / len(drops) <= 0.32
+
+    def test_zero_weight_never_dropped(self) -> None:
+        sample = _bright_fusion_sample()
+        transform = RandomModalityDrop(
+            weights={CameraImages: 0.0, PointCloud3D: 1.0}, p=1.0
+        )
+        assert all(
+            _dropped_modality(sample, transform(sample)) == "lidar" for _ in range(20)
+        )
+
+    @pytest.mark.parametrize("keep", ["images", "points"])
+    def test_single_modality_unchanged(self, keep: str) -> None:
+        sample = _bright_fusion_sample()
+        del sample["points" if keep == "images" else "images"]
+        out = RandomModalityDrop(p=1.0)(sample)
+        assert out[keep] is sample[keep]
+
+    def test_empty_point_cloud_not_counted_as_present(self) -> None:
+        sample = _bright_fusion_sample()
+        sample["points"] = PointCloud3D(sample["points"][:0])
+        out = RandomModalityDrop(weights={CameraImages: 1.0}, p=1.0)(sample)
+        assert out["images"] is sample["images"]
+
+    @pytest.mark.parametrize(
+        "weights",
+        [
+            {CameraImages: 1, PointCloud3D: 3},
+            {CameraImages: 1e-50, PointCloud3D: 3e-50},
+        ],
+    )
+    def test_int_and_tiny_weights(self, weights: dict[type, float]) -> None:
+        torch.manual_seed(0)
+        sample = _bright_fusion_sample()
+        transform = RandomModalityDrop(weights=weights, p=1.0)
+        drops = [_dropped_modality(sample, transform(sample)) for _ in range(400)]
+        assert 0.18 <= drops.count("camera") / len(drops) <= 0.32
+
+    def test_drops_every_input_of_the_modality(self) -> None:
+        sample = _bright_fusion_sample()
+        sample["sweep"] = PointCloud3D(sample["points"].clone())
+        sample["prev_images"] = CameraImages(sample["images"].clone())
+        out = RandomModalityDrop(weights={PointCloud3D: 1.0}, p=1.0)(sample)
+        assert out["points"].shape[0] == 0
+        assert out["sweep"].shape[0] == 0
+        out = RandomModalityDrop(weights={CameraImages: 1.0}, p=1.0)(sample)
+        assert _dropped(out["images"]).all()
+        assert _dropped(out["prev_images"]).all()
+
+    def test_other_inputs_untouched(self) -> None:
+        sample = make_fusion_sample()
+        out = RandomModalityDrop(p=1.0)(sample)
+        for key in ("boxes", "labels", "extrinsics", "intrinsics"):
+            assert out[key] is sample[key]
+
+    def test_p_zero_is_identity(self) -> None:
+        sample = make_fusion_sample()
+        out = RandomModalityDrop(p=0.0)(sample)
+        assert out["images"] is sample["images"]
+        assert out["points"] is sample["points"]
+
+    @pytest.mark.parametrize(
+        ("weights", "match"),
+        [
+            ({torch.Tensor: 1.0}, "keys"),
+            ({CameraImages: -1.0, PointCloud3D: 1.0}, "non-negative"),
+            ({CameraImages: 0.0, PointCloud3D: 0.0}, "positive"),
+            ({}, "positive"),
+        ],
+    )
+    def test_invalid_weights(self, weights: dict[type, float], match: str) -> None:
+        with pytest.raises(ValueError, match=match):
+            RandomModalityDrop(weights=weights)
