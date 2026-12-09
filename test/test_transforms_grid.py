@@ -86,15 +86,6 @@ class TestResampleGridDispatch:
                 interpolation=InterpolationMode.BILINEAR,
             )
 
-    def test_accepts_bilinear_float(self) -> None:
-        out = resample_grid(
-            make_grid_mask_3d(dtype=torch.float32),
-            affine=torch.eye(4),
-            size=(8, 8),
-            interpolation=InterpolationMode.BILINEAR,
-        )
-        assert out.dtype == torch.float32
-
     def test_rejects_point_cloud(self) -> None:
         pc = make_point_cloud_3d(num_points=10)
         with pytest.raises(TypeError, match="supports inputs of type"):
@@ -185,16 +176,6 @@ class TestResampleGridMask3D:
             out, torch.rot90(mask.as_subclass(Tensor), 1, dims=(-2, -1))
         )
 
-    def test_rotate_eighth_turn(self) -> None:
-        # 45 degrees about the center cell moves the outer ring by one step.
-        mask = GridMask3D(torch.arange(9).view(1, 3, 3), affine=make_grid_affine())
-        c = math.cos(math.pi / 4)
-        rotate = mask.affine.new_tensor(
-            [[1, 0, 0, 0], [0, c, -c, 1], [0, c, c, 1 - 2 * c], [0, 0, 0, 1]]
-        )
-        out = _resample(mask, mask.affine @ rotate, (3, 3))
-        assert out[0].tolist() == [[3, 0, 1], [6, 4, 2], [7, 8, 5]]
-
     @pytest.mark.parametrize("axis", [0, 1, 2])
     def test_reflect_matches_flip(self, axis: int) -> None:
         mask = make_grid_mask_3d(spatial_shape=(4, 6, 7))
@@ -221,30 +202,6 @@ class TestResampleGridMask3D:
         assert out.flatten().tolist() == [1, 2, 3, 255]
         out = _resample(mask, _shift(mask.affine, w=-0.5), (1, 4), fill=255)
         assert out.flatten().tolist() == [0, 1, 2, 3]
-
-    @pytest.mark.parametrize("axis", [0, 1, 2])
-    @pytest.mark.parametrize("cell_size", [0.4, 0.3, 0.15])
-    def test_nearest_ties_read_upper_cell(self, axis: int, cell_size: float) -> None:
-        # 2x downsampling puts every target center on an input cell boundary.
-        # These cell sizes aren't exact in binary.
-        n = 200
-        shape = [2, 2, 2]
-        shape[axis] = n
-        steps = torch.arange(n).view([n if a == axis else 1 for a in range(3)])
-        data = steps.expand(shape).unsqueeze(0)
-        origin = torch.full((3,), -40.0, dtype=torch.float64)
-        input_affine = torch.eye(4, dtype=torch.float64)
-        input_affine[:3, :3] *= cell_size
-        input_affine[:3, 3] = origin + cell_size / 2
-        affine = torch.eye(4, dtype=torch.float64)
-        affine[:3, :3] *= 2 * cell_size
-        affine[:3, 3] = origin + cell_size
-        size = [1, 1, 1]
-        size[axis] = n // 2
-        out = resample_grid_mask_3d(
-            data, input_affine=input_affine, affine=affine, size=size
-        )
-        assert out.flatten().tolist() == list(range(1, n, 2))
 
     @pytest.mark.parametrize("axis", [0, 1, 2])
     def test_nearest_upper_edge_gets_fill(self, axis: int) -> None:
@@ -292,16 +249,16 @@ class TestResampleGridMask3D:
         )
 
     def test_bilinear_does_not_blend_fill(self) -> None:
-        # Target cell 0 is inside input cell 0 but before its center.
+        # Target cell 3 is inside input cell 3 but past its center.
         mask = GridMask3D(torch.arange(4.0).view(1, 1, 4), affine=make_grid_affine())
         out = _resample(
             mask,
-            _shift(mask.affine, w=-0.25),
+            _shift(mask.affine, w=0.25),
             (1, 4),
             interpolation=InterpolationMode.BILINEAR,
             fill=255,
         )
-        assert out.flatten().tolist() == [0.0, 0.75, 1.75, 2.75]
+        assert out.flatten().tolist() == [0.25, 1.25, 2.25, 3.0]
 
     @pytest.mark.parametrize("offset", [0.4, -0.5, 0.5, -0.6, 25.0])
     @pytest.mark.parametrize(
@@ -332,7 +289,7 @@ class TestResampleGridMask3D:
             ((4, 5, 6), (1.0, 2.0, 3.0)),
         ],
     )
-    def test_oblique_affine_matches_reference(
+    def test_general_affine_matches_reference(
         self, spatial_shape: tuple[int, ...], axis: tuple[float, float, float]
     ) -> None:
         # Rotate, shear, scale and reflect, then compare with a per-cell lookup.

@@ -123,8 +123,9 @@ def resample_grid_mask_3d(
     the input cell containing the center, with ties going to the higher index.
     Bilinear interpolates between input cell centers and clamps at the edges
     of ``mask``. Target cells whose center falls outside ``mask`` get
-    ``fill``. A planar ``mask`` is projected along the ``d`` column of
-    ``input_affine``, so only ``h`` and ``w`` decide where a center falls.
+    ``fill``. A planar ``mask`` is projected along the first column of
+    ``input_affine``, so only its ``H`` and ``W`` axes decide where a center
+    falls.
 
     Args:
         mask: Grid data ``[C, H, W]`` or ``[C, D, H, W]``.
