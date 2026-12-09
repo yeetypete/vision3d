@@ -39,14 +39,6 @@ class ObjectMinPointsFilter(Transform):
     against them mostly injects noise. This is the analog of mmdetection3d's
     ``filter_by_min_points`` ground-truth-database option.
 
-    Pairs naturally with ``ObjectPointsSample``: when that transform
-    simulates sparse returns by thinning each object down to a target
-    ``keep`` count, applying this filter afterward with
-    ``min_points`` set to the same value drops the objects sparse simulation
-    pushed below the detectability floor. The two transforms stay
-    orthogonal -- match the thresholds yourself; nothing couples them
-    automatically.
-
     When the sample has no point cloud, no box has a defined count and every
     box is kept. An empty point cloud instead counts as zero points per box
     (so boxes are dropped unless ``min_points`` is 0). Apply it before
