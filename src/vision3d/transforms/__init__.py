@@ -6,11 +6,18 @@ from ._geometry import RandomFlip3D, RandomRotate3D, RandomScale3D, RandomTransl
 from ._grid import ResampleGrid
 from ._meta import ConvertBoundingBox3DFormat
 from ._object_min_points_filter import ObjectMinPointsFilter
-from ._point_cloud import ObjectPointsSample, PointJitter, PointSample, PointShuffle
+from ._point_cloud import (
+    ClosePointFilter,
+    ObjectPointsSample,
+    PointJitter,
+    PointSample,
+    PointShuffle,
+)
 from ._range_filter import RangeFilter3D
 from ._transform import Transform
 
 __all__ = [
+    "ClosePointFilter",
     "ConvertBoundingBox3DFormat",
     "CopyPaste3D",
     "ObjectMinPointsFilter",
