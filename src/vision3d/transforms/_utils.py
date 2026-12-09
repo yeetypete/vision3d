@@ -39,26 +39,14 @@ def _find_boxes(flat_inputs: list[Any]) -> BoundingBoxes3D | None:
 def _filter_boxes_and_labels(
     inpt: Any, valid: Tensor | None, labels: tuple[Tensor, ...]
 ) -> Any:
-    """Apply a box mask to a boxes leaf or a per-box label leaf.
-
-    Shared by the box-filtering transforms so the box/label branch of their
-    per-leaf ``transform()`` stays in one place.
-
-    Args:
-        inpt: A single leaf from :func:`torch.utils._pytree.tree_flatten`.
-        valid: 1D boolean mask ``[M]`` over the boxes, or ``None`` when the
-            sample has no boxes to filter.
-        labels: The label leaves to filter in sync, as returned by
-            :func:`_resolve_labels`. They are matched to ``inpt`` by identity.
+    """Filter a boxes leaf or one of its label leaves by the box mask.
 
     Returns:
-        The box set or per-box label tensor filtered by ``valid`` when
-        ``inpt`` is a ``BoundingBoxes3D`` leaf or one of ``labels``;
-        otherwise ``inpt`` unchanged.
+        ``inpt[valid]`` for the boxes and the ``labels`` (matched by
+        identity), otherwise ``inpt`` unchanged.
     """
-    # TODO: Per-box annotations other than labels (e.g. velocities) are only
-    # filtered when ``labels_getter`` returns them; otherwise they keep their
-    # pre-filter length. Mask them here too once such annotations exist.
+    # TODO: Also mask other per-box annotations (e.g. velocities) once they
+    # exist; for now they must be passed via ``labels_getter``.
     if valid is None:
         return inpt
     if isinstance(inpt, BoundingBoxes3D):
