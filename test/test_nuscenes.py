@@ -435,18 +435,28 @@ def _drop_ring(points: torch.Tensor) -> torch.Tensor:
     return torch.cat([points[:, :4], points[:, 5:]], dim=1)
 
 
-@pytest.mark.parametrize("num_sweeps", [3, 10])
+@pytest.mark.parametrize(
+    ("num_sweeps", "min_distance"), [(3, 0.0), (10, 0.0), (10, 1.0)]
+)
 def test_nuscenes3d_sweeps_match_devkit(
-    mini_root: Path, devkit_db: devkit_NuScenes, num_sweeps: int
+    mini_root: Path, devkit_db: devkit_NuScenes, num_sweeps: int, min_distance: float
 ) -> None:
     """Aggregated multi-sweep clouds match the devkit ``from_file_multisweep``."""
     ds = NuScenes3D(
-        mini_root, version="v1.0-mini", split="train", num_sweeps=num_sweeps
+        mini_root,
+        version="v1.0-mini",
+        split="train",
+        num_sweeps=num_sweeps,
+        min_distance=min_distance,
     )
-    single = NuScenes3D(mini_root, version="v1.0-mini", split="train")
+    single = NuScenes3D(
+        mini_root, version="v1.0-mini", split="train", min_distance=min_distance
+    )
     for index in (0, len(ds) // 2, len(ds) - 1):
         points = ds[index][0]["points"]
-        ref = _devkit_multisweep(devkit_db, ds._sample_tokens[index], num_sweeps)
+        ref = _devkit_multisweep(
+            devkit_db, ds._sample_tokens[index], num_sweeps, min_distance
+        )
         assert points.shape[1] == 6
         # Aggregating sweeps only adds points to the key-frame.
         assert points.shape[0] >= single[index][0]["points"].shape[0]
@@ -589,11 +599,10 @@ def test_map_compares_versions_numerically(tmp_path: Path) -> None:
         ({"map_resolution": 0.0}, "map_resolution"),
         ({"map_size": (100.0,)}, "two extents"),
         ({"map_size": (0.1, 100.0)}, "at least one cell"),
+        ({"min_distance": -1.0}, "min_distance"),
     ],
 )
-def test_map_args_are_validated(
-    tmp_path: Path, kwargs: dict[str, Any], match: str
-) -> None:
+def test_args_are_validated(tmp_path: Path, kwargs: dict[str, Any], match: str) -> None:
     with pytest.raises(ValueError, match=match):
         NuScenes3D(tmp_path, **kwargs)
 
