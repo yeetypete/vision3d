@@ -5,33 +5,38 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release (e.g. 0.1.1). Must match version.txt."
+        description: "Version to release (e.g. 0.1.1). Must match pyproject.toml."
         type: string
         required: true
 
 permissions: {}
 
 concurrency:
-  group: release-${{ github.event.inputs.version }}
+  group: release-${{ inputs.version }}
   cancel-in-progress: false
 
 jobs:
   verify:
     name: Verify version
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify input matches version.txt
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - name: Verify input matches the project version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          input="${{ github.event.inputs.version }}"
-          repo="$(cat version.txt)"
-          if [ "$input" != "$repo" ]; then
-            echo "::error::Input version (${input}) does not match version.txt (${repo}). Bump version.txt on main first."
+          version="$(uv version --short)"
+          if [ "$INPUT_VERSION" != "$version" ]; then
+            echo "::error::Input version (${INPUT_VERSION}) does not match the project version (${version}). Bump \`project.version\` in pyproject.toml on main first."
             exit 1
           fi
 
@@ -51,30 +56,40 @@ jobs:
     with:
       cache: false
 
+  test-gpu:
+    needs: verify
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test-gpu.yaml
+    with:
+      cache: false
+    secrets:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+
   build:
     needs: verify
     permissions:
       contents: read
     uses: ./.github/workflows/build.yaml
     with:
-      version: ${{ inputs.version }}
       cache: false
 
   announce:
     name: Create GitHub release
-    needs: [lint, test, build]
-    runs-on: ubuntu-24.04
+    needs: [lint, test, test-gpu, build]
+    runs-on: ubuntu-26.04
     environment:
       name: release
     permissions:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Download dist artifact
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist
@@ -92,7 +107,7 @@ jobs:
   publish-pypi:
     name: Publish release to PyPI
     needs: announce
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment:
       name: release
     permissions:
@@ -100,12 +115,12 @@ jobs:
       contents: read
     steps:
       - name: Set up uv
-        uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
           ignore-empty-workdir: true
       - name: Download dist artifact
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist

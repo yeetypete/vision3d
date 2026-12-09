@@ -14,9 +14,8 @@ from ._transform import Transform
 from ._utils import (
     _filter_boxes_and_labels,
     _find_boxes,
-    _find_points,
     _parse_labels_getter,
-    _resolve_label_ids,
+    _resolve_labels,
 )
 
 
@@ -25,12 +24,16 @@ class ObjectMinPointsFilter(Transform):
 
     Counts the points inside each box and removes boxes whose interior
     point count is strictly below ``min_points``; any per-box ``labels`` are
-    filtered in sync. The point cloud and every other sample entry pass
-    through unchanged. The sample must hold at most one ``BoundingBoxes3D``
-    set and at most one ``PointCloud3D`` (a single keep-mask cannot span box
-    sets of differing length, and counting needs one unambiguous point cloud).
-    Counting is format-agnostic (incl. 9-DoF); a point in the overlap of
-    several boxes is counted once for **each** box it lies in.
+    filtered in sync. Point clouds and every other sample entry pass through
+    unchanged. The sample must hold at most one ``BoundingBoxes3D`` set (a
+    single mask cannot span box sets of differing length). Counting is
+    format-agnostic (incl. 9-DoF); a point in the overlap of several boxes is
+    counted once for **each** box it lies in.
+
+    When the sample holds several :class:`~vision3d.tensors.PointCloud3D`
+    (e.g. lidar and radar), a box's count is the sum over all of them. Like
+    the spatial transforms, this assumes every point cloud shares the boxes'
+    frame.
 
     Boxes with too few points carry little geometric evidence, so training
     against them mostly injects noise. This is the analog of mmdetection3d's
@@ -44,9 +47,11 @@ class ObjectMinPointsFilter(Transform):
     orthogonal -- match the thresholds yourself; nothing couples them
     automatically.
 
-    When the sample has no ``points`` entry, no box has a defined count and
-    every box is kept. A present-but-empty point cloud instead counts as
-    zero points per box (so boxes are dropped unless ``min_points`` is 0).
+    When the sample has no point cloud, no box has a defined count and every
+    box is kept. An empty point cloud instead counts as zero points per box
+    (so boxes are dropped unless ``min_points`` is 0). Apply it before
+    :class:`~vision3d.transforms.RandomModalityDrop`, which can empty the
+    point cloud on purpose and would otherwise drop every box.
 
     Only the boxes and the located ``labels`` are filtered; any additional
     per-box annotations (e.g. velocities) must be passed via ``labels_getter``
@@ -61,13 +66,12 @@ class ObjectMinPointsFilter(Transform):
             filtered in sync with the boxes. Pass a callable that takes the
             sample and returns the label tensor stored in it, a tuple or list
             of such tensors (when several label tensors track the same boxes),
-            or ``None``. The returned tensors must be the exact objects stored
-            in the sample, not copies or views, since labels are matched to
-            their leaf by identity. Alternatively, pass the string
-            ``"default"`` (the default) to use the built-in heuristic, which
-            finds the labels under a case-insensitive ``"labels"`` key and
-            raises if the sample has boxes but no such tensor, or pass ``None``
-            to filter the boxes without touching any labels.
+            or ``None``. Alternatively, pass the string ``"default"`` (the
+            default) to use torchvision's heuristic, which finds the labels
+            under a case-insensitive ``"labels"`` key, or else the first key
+            containing ``"label"``, and raises if the sample has boxes but no
+            such key, or pass ``None`` to filter the boxes without touching any
+            labels.
     """
 
     def __init__(
@@ -91,25 +95,21 @@ class ObjectMinPointsFilter(Transform):
         """Filter boxes with too few interior points.
 
         Accepts both a single sample dict and an ``(inputs, targets)`` pair.
-        The point cloud is read from wherever it appears (the same dict, or
-        the ``inputs`` dict of a pair) and is never modified.
 
         Returns:
             Filtered sample in the same structure as the input.
 
         Raises:
             ValueError: If called with no inputs. If the sample holds more
-                than one box set or more than one point cloud. If the sample
-                has boxes but the default ``labels_getter`` cannot find a
-                labels tensor. If ``labels_getter`` returns a tensor that is
-                not a leaf of the sample (e.g. a copy, view, or nested
-                tensor). If a returned label tensor's length does not match
-                the number of boxes.
+                than one box set. If the sample has boxes but the default
+                ``labels_getter`` cannot find a labels tensor. If
+                ``labels_getter`` returns a tensor that is not a leaf of the
+                sample (e.g. a copy, view, or nested tensor). If a returned
+                label tensor's length does not match the number of boxes.
         """
-        # Hand-rolled rather than routed through the base per-leaf
-        # ``transform()`` loop, for the same reason as RangeFilter3D: labels are
-        # plain tensors with no distinguishing type, so they can only be located
-        # via ``labels_getter`` against the nested structure, which it flattens away.
+        # Overrides the base forward because ``labels_getter`` needs the nested
+        # sample, which the base forward flattens before calling any hook. As a
+        # result, ``check_inputs`` and ``make_params`` are not called.
         if not inputs:
             msg = "ObjectMinPointsFilter.forward requires at least one input sample"
             raise ValueError(msg)
@@ -117,41 +117,53 @@ class ObjectMinPointsFilter(Transform):
         flat_inputs, spec = tree_flatten(inputs)
 
         boxes = _find_boxes(flat_inputs)
-        # No boxes means nothing to filter; return the sample untouched (still
-        # rebuilt from the flattened leaves so the structure round-trips).
+
+        # Labels are filtered in sync with the boxes, so the ``labels_getter``
+        # is only consulted when the sample carries boxes.
         if boxes is None:
-            return tree_unflatten(list(flat_inputs), spec)
+            valid = None
+            labels: tuple[Tensor, ...] = ()
+        else:
+            points = [inpt for inpt in flat_inputs if isinstance(inpt, PointCloud3D)]
+            valid = self._get_valid_box_mask(boxes, points)
+            labels = _resolve_labels(
+                self._labels_getter(inputs), flat_inputs, boxes.shape[0]
+            )
 
-        box_keep = self._box_keep_mask(boxes, _find_points(flat_inputs))
-        label_ids = _resolve_label_ids(
-            self._labels_getter(inputs), flat_inputs, boxes.shape[0]
-        )
-
-        flat_outputs = [
-            _filter_boxes_and_labels(inpt, box_keep, label_ids) for inpt in flat_inputs
-        ]
+        params = {"valid": valid, "labels": labels}
+        flat_outputs = [self.transform(inpt, params) for inpt in flat_inputs]
         return tree_unflatten(flat_outputs, spec)
 
-    def _box_keep_mask(
-        self, boxes: BoundingBoxes3D, points: PointCloud3D | None
+    @override
+    def transform(self, inpt: Any, params: dict[str, Any]) -> Any:
+        """Filter a single flattened leaf according to its type.
+
+        Returns:
+            Boxes/labels filtered by the box mask, or ``inpt`` unchanged.
+        """
+        return _filter_boxes_and_labels(inpt, params["valid"], params["labels"])
+
+    def _get_valid_box_mask(
+        self, boxes: BoundingBoxes3D, points: list[PointCloud3D]
     ) -> Tensor:
-        """Compute the boolean keep-mask over boxes.
+        """Compute the boolean mask of boxes to keep.
 
         Returns:
             1D boolean tensor ``[M]``; ``True`` where a box has at least
-            ``min_points`` interior points (or where counting is not
-            possible, in which case every box is kept).
+            ``min_points`` interior points summed over ``points`` (or where
+            counting is not possible, in which case every box is kept).
         """
         raw = boxes.as_subclass(Tensor)
         m = raw.shape[0]
         # ``min_points == 0`` keeps every box, so skip the point-in-box
         # computation entirely; likewise when there are no boxes or no
         # point cloud to count against.
-        if m == 0 or points is None or self.min_points == 0:
+        if m == 0 or not points or self.min_points == 0:
             return torch.ones(m, dtype=torch.bool, device=raw.device)
-        pts = points.as_subclass(Tensor)
-        # [N, M] membership; summing over points gives per-box counts. An
-        # empty point cloud yields an all-zero count, dropping every box
-        # unless min_points is 0.
-        counts = points_in_boxes_3d(pts, raw, boxes.format).sum(dim=0)
+        counts = torch.zeros(m, dtype=torch.long, device=raw.device)
+        for cloud in points:
+            # [N, M] membership; summing over points gives per-box counts. An
+            # empty point cloud contributes zero to every box.
+            mask = points_in_boxes_3d(cloud.as_subclass(Tensor), raw, boxes.format)
+            counts += mask.sum(dim=0)
         return counts >= self.min_points

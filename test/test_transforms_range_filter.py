@@ -1,22 +1,16 @@
 """Tests for RangeFilter3D."""
 
+import pickle
 from typing import Any
 
 import pytest
 import torch
-from common_utils import box_at
+from common_utils import ALL_BOX_FORMATS, box_at
 
 from vision3d.tensors import BoundingBox3DFormat, BoundingBoxes3D, PointCloud3D
 from vision3d.transforms import RangeFilter3D
 
 _RANGE = (-10.0, -10.0, -2.0, 10.0, 10.0, 2.0)
-
-_ALL_FORMATS = [
-    BoundingBox3DFormat.XYZXYZ,
-    BoundingBox3DFormat.XYZLWH,
-    BoundingBox3DFormat.XYZLWHY,
-    BoundingBox3DFormat.XYZLWHYPR,
-]
 
 
 def _make_two_dict_sample(
@@ -123,7 +117,7 @@ class TestBoxFiltering:
         _, out_targets = RangeFilter3D(point_cloud_range=_RANGE)(inputs, targets)
         assert out_targets["boxes"].format == BoundingBox3DFormat.XYZLWHYPR
 
-    @pytest.mark.parametrize("fmt", _ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_format_agnostic(self, fmt: BoundingBox3DFormat) -> None:
         inputs, targets = _make_two_dict_sample(fmt=fmt)
         _, out_targets = RangeFilter3D(point_cloud_range=_RANGE)(inputs, targets)
@@ -218,6 +212,28 @@ class TestLabelsGetter:
         _, out_targets = RangeFilter3D(point_cloud_range=_RANGE)(inputs, targets)
         assert out_targets["Labels"].tolist() == [0, 1]
 
+    def test_default_getter_falls_back_to_label_like_key(self) -> None:
+        inputs, targets = _make_two_dict_sample()
+        targets = {"boxes": targets["boxes"], "gt_labels": targets["labels"]}
+        _, out_targets = RangeFilter3D(point_cloud_range=_RANGE)(inputs, targets)
+        assert out_targets["gt_labels"].tolist() == [0, 1]
+
+    def test_default_getter_prefers_labels_key(self) -> None:
+        inputs, targets = _make_two_dict_sample()
+        targets = {
+            "boxes": targets["boxes"],
+            "gt_labels": targets["labels"].clone(),
+            "labels": targets["labels"],
+        }
+        _, out_targets = RangeFilter3D(point_cloud_range=_RANGE)(inputs, targets)
+        assert out_targets["labels"].tolist() == [0, 1]
+        assert out_targets["gt_labels"].shape[0] == 3
+
+    def test_default_getter_rejects_tv_tensor_target(self) -> None:
+        inputs, targets = _make_two_dict_sample()
+        with pytest.raises(ValueError, match="expects a mapping"):
+            RangeFilter3D(point_cloud_range=_RANGE)(inputs["points"], targets["boxes"])
+
     def test_custom_labels_getter(self) -> None:
         inputs, targets = _make_two_dict_sample()
         targets = {"boxes": targets["boxes"], "gt_labels": targets["labels"]}
@@ -250,6 +266,12 @@ class TestLabelsGetter:
         assert out_targets["boxes"].shape[0] == 2
         assert out_targets["labels"].shape[0] == 3
 
+    def test_none_getter_is_pickleable(self) -> None:
+        f = RangeFilter3D(point_cloud_range=_RANGE, labels_getter=None)
+        restored = pickle.loads(pickle.dumps(f))
+        _, out_targets = restored(*_make_two_dict_sample())
+        assert out_targets["boxes"].shape[0] == 2
+
     def test_non_standard_dict_structure(self) -> None:
         inputs, targets = _make_two_dict_sample()
         sample = {
@@ -265,9 +287,8 @@ class TestLabelsGetter:
         assert out["frame_id"] == 7
 
     def test_invalid_labels_getter_raises(self) -> None:
-        bad_getter: Any = 123
         with pytest.raises(ValueError, match="labels_getter"):
-            RangeFilter3D(point_cloud_range=_RANGE, labels_getter=bad_getter)
+            RangeFilter3D(point_cloud_range=_RANGE, labels_getter=123)  # pyrefly: ignore[bad-argument-type]
 
     def test_getter_returning_copy_raises(self) -> None:
         inputs, targets = _make_two_dict_sample()
@@ -287,13 +308,13 @@ class TestLabelsGetter:
     def test_default_getter_non_tensor_labels_raises(self) -> None:
         inputs, targets = _make_two_dict_sample()
         targets = {"boxes": targets["boxes"], "labels": ["a", "b", "c"]}
-        with pytest.raises(ValueError, match="not a tensor"):
+        with pytest.raises(ValueError, match="must return a tensor"):
             RangeFilter3D(point_cloud_range=_RANGE)(inputs, targets)
 
     def test_default_getter_missing_labels_with_boxes_raises(self) -> None:
         inputs, targets = _make_two_dict_sample()
         targets = {"boxes": targets["boxes"]}
-        with pytest.raises(ValueError, match="could not find a labels tensor"):
+        with pytest.raises(ValueError, match="could not find a label-like key"):
             RangeFilter3D(point_cloud_range=_RANGE)(inputs, targets)
 
     def test_default_getter_missing_labels_without_boxes_ok(self) -> None:

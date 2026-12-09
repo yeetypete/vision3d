@@ -1,11 +1,38 @@
-"""Tests for CameraImages/CameraIntrinsics kernel registrations on torchvision v2 transforms."""
+"""Tests for vision3d kernel registrations on torchvision v2 transforms."""
+
+from collections.abc import Callable
 
 import pytest
 import torch
+from common_utils import (
+    make_bounding_boxes_3d,
+    make_camera_extrinsics,
+    make_camera_intrinsics,
+    make_grid_mask_3d,
+    make_point_cloud_3d,
+)
 from torchvision.transforms import v2
 from torchvision.transforms.v2 import functional as F
+from torchvision.tv_tensors import TVTensor
 
 from vision3d.tensors import CameraImages, CameraIntrinsics
+
+MAKE_3D_INPUTS = [
+    make_point_cloud_3d,
+    make_bounding_boxes_3d,
+    make_camera_extrinsics,
+    make_camera_intrinsics,
+    make_grid_mask_3d,
+]
+
+
+def _assert_metadata_equal(output: TVTensor, inpt: TVTensor) -> None:
+    assert output.__dict__.keys() == inpt.__dict__.keys()
+    for name, value in inpt.__dict__.items():
+        if isinstance(value, torch.Tensor):
+            torch.testing.assert_close(output.__dict__[name], value)
+        else:
+            assert output.__dict__[name] == value
 
 
 @pytest.fixture
@@ -104,6 +131,50 @@ class TestToDtype:
         assert isinstance(output, CameraImages)
         assert output.dtype == torch.float32
         assert output.max() <= 1.0
+
+    @pytest.mark.parametrize("make_input", MAKE_3D_INPUTS)
+    @pytest.mark.parametrize("input_dtype", [torch.float32, torch.float64])
+    @pytest.mark.parametrize(
+        "output_dtype", [torch.float16, torch.float32, torch.float64]
+    )
+    def test_functional(
+        self,
+        make_input: Callable[..., TVTensor],
+        input_dtype: torch.dtype,
+        output_dtype: torch.dtype,
+    ) -> None:
+        inpt = make_input(dtype=input_dtype)
+        output = F.to_dtype(inpt, output_dtype)
+        assert type(output) is type(inpt)
+        assert output.dtype == output_dtype
+        _assert_metadata_equal(output, inpt)
+
+    @pytest.mark.parametrize("make_input", MAKE_3D_INPUTS)
+    @pytest.mark.parametrize("input_dtype", [torch.float32, torch.float64])
+    @pytest.mark.parametrize(
+        "output_dtype", [torch.float16, torch.float32, torch.float64]
+    )
+    def test_transform(
+        self,
+        make_input: Callable[..., TVTensor],
+        input_dtype: torch.dtype,
+        output_dtype: torch.dtype,
+    ) -> None:
+        inpt = make_input(dtype=input_dtype)
+        transform = v2.ToDtype({type(inpt): output_dtype, "others": None})
+        output = transform(inpt)
+        assert type(output) is type(inpt)
+        assert output.dtype == output_dtype
+        _assert_metadata_equal(output, inpt)
+
+    @pytest.mark.parametrize("make_input", MAKE_3D_INPUTS)
+    def test_plain_dtype_passes_through(
+        self, make_input: Callable[..., TVTensor]
+    ) -> None:
+        # A bare dtype only converts images and videos, as in torchvision.
+        inpt = make_input(dtype=torch.float32)
+        output = v2.ToDtype(torch.float64)(inpt)
+        assert output is inpt
 
 
 class TestGrayscale:

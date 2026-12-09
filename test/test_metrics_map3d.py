@@ -2,7 +2,7 @@
 
 import pytest
 import torch
-from common_utils import box_at
+from common_utils import ALL_BOX_FORMATS, box_at
 
 from vision3d.metrics import (
     APInterpolation,
@@ -17,30 +17,16 @@ PED = 1
 
 _AP_TOL = 1e-5
 
-_ALL_FORMATS = [
-    BoundingBox3DFormat.XYZXYZ,
-    BoundingBox3DFormat.XYZLWH,
-    BoundingBox3DFormat.XYZLWHY,
-    BoundingBox3DFormat.XYZLWHYPR,
-]
-
-_NUM_COLS = {
-    BoundingBox3DFormat.XYZXYZ: 6,
-    BoundingBox3DFormat.XYZLWH: 6,
-    BoundingBox3DFormat.XYZLWHY: 7,
-    BoundingBox3DFormat.XYZLWHYPR: 9,
-}
-
 
 def _boxes(rows: list[list[float]], fmt: BoundingBox3DFormat) -> BoundingBoxes3D:
     return BoundingBoxes3D(torch.tensor(rows, dtype=torch.float32), format=fmt)
 
 
 def _empty_boxes(fmt: BoundingBox3DFormat) -> BoundingBoxes3D:
-    return BoundingBoxes3D(torch.zeros((0, _NUM_COLS[fmt])), format=fmt)
+    return BoundingBoxes3D(torch.zeros((0, fmt.num_values)), format=fmt)
 
 
-@pytest.mark.parametrize("fmt", _ALL_FORMATS)
+@pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
 class TestPerfectPrediction:
     def test_single_frame_perfect_ap_is_one(self, fmt: BoundingBox3DFormat) -> None:
         gt = _boxes(
@@ -77,7 +63,7 @@ class TestPerfectPrediction:
             assert m.compute()["mAP"] == pytest.approx(1.0, abs=_AP_TOL), interp
 
 
-@pytest.mark.parametrize("fmt", _ALL_FORMATS)
+@pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
 class TestNoMatches:
     def test_all_predictions_far_from_gt(self, fmt: BoundingBox3DFormat) -> None:
         gt = _boxes([box_at(0, 0, fmt=fmt)], fmt)
@@ -131,10 +117,10 @@ class TestNoMatches:
             ],
         )
         # No GTs for CAR in any frame -> AP undefined -> -1 sentinel.
-        assert m.compute()["mAP"] == -1.0
+        assert m.compute()["mAP"] == pytest.approx(-1.0)
 
 
-@pytest.mark.parametrize("fmt", _ALL_FORMATS)
+@pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
 class TestPartialMatches:
     def test_one_tp_one_fp(self, fmt: BoundingBox3DFormat) -> None:
         gt = _boxes([box_at(0, 0, fmt=fmt)], fmt)
@@ -182,7 +168,7 @@ class TestPartialMatches:
         assert m.compute()["mAP"] == pytest.approx(0.5, abs=_AP_TOL)
 
 
-@pytest.mark.parametrize("fmt", _ALL_FORMATS)
+@pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
 class TestMultiClass:
     def test_per_class_breakdown(self, fmt: BoundingBox3DFormat) -> None:
         boxes = _boxes([box_at(0, 0, fmt=fmt), box_at(5, 0, fmt=fmt)], fmt)
@@ -200,7 +186,7 @@ class TestMultiClass:
         assert r["mAP_per_class"][PED] == pytest.approx(1.0, abs=_AP_TOL)
 
 
-@pytest.mark.parametrize("fmt", _ALL_FORMATS)
+@pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
 class TestIoUThresholdSensitivity:
     def test_loose_threshold_matches_strict_does_not(
         self, fmt: BoundingBox3DFormat
@@ -230,7 +216,7 @@ class TestIoUThresholdSensitivity:
         assert r["AP_per_iou"][0.5] == pytest.approx(0.0, abs=_AP_TOL)
 
 
-@pytest.mark.parametrize("fmt", _ALL_FORMATS)
+@pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
 class TestRangeBins:
     def test_range_bin_breakdown(self, fmt: BoundingBox3DFormat) -> None:
         gt = _boxes([box_at(5, 0, fmt=fmt), box_at(40, 0, fmt=fmt)], fmt)
@@ -278,10 +264,10 @@ class TestRangeBins:
         assert "AP_per_range" in r
         per_range = r["AP_per_range"]
         assert per_range[(0.0, 30.0)] == pytest.approx(1.0, abs=_AP_TOL)
-        assert per_range[(30.0, 100.0)] == -1.0
+        assert per_range[(30.0, 100.0)] == pytest.approx(-1.0)
 
 
-@pytest.mark.parametrize("fmt", _ALL_FORMATS)
+@pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
 class TestMultiFrameAccumulation:
     def test_state_accumulates_across_update_calls(
         self, fmt: BoundingBox3DFormat
@@ -324,7 +310,7 @@ class TestMultiFrameAccumulation:
         )
 
 
-@pytest.mark.parametrize("fmt", _ALL_FORMATS)
+@pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
 class TestReset:
     def test_reset_clears_state(self, fmt: BoundingBox3DFormat) -> None:
         gt = _boxes([box_at(0, 0, fmt=fmt)], fmt)
@@ -340,7 +326,7 @@ class TestReset:
             [{"boxes": gt, "labels": torch.tensor([CAR])}],
         )
         m.reset()
-        assert m.compute()["mAP"] == -1.0
+        assert m.compute()["mAP"] == pytest.approx(-1.0)
 
 
 def test_compute_without_update_returns_undefined() -> None:
@@ -348,8 +334,8 @@ def test_compute_without_update_returns_undefined() -> None:
     # convention), not a real score of 0.0.
     m = MeanAveragePrecision3D(class_ids=[CAR])
     out = m.compute()
-    assert out["mAP"] == -1.0
-    assert all(ap == -1.0 for ap in out["mAP_per_class"].values())
+    assert out["mAP"] == pytest.approx(-1.0)
+    assert all(ap == pytest.approx(-1.0) for ap in out["mAP_per_class"].values())
 
 
 class TestInputValidation:

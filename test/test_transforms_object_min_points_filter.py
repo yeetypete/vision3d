@@ -1,20 +1,14 @@
 """Tests for ObjectMinPointsFilter."""
 
+import pickle
 from typing import Any
 
 import pytest
 import torch
-from common_utils import box_at
+from common_utils import ALL_BOX_FORMATS, box_at
 
 from vision3d.tensors import BoundingBox3DFormat, BoundingBoxes3D, PointCloud3D
 from vision3d.transforms import ObjectMinPointsFilter
-
-_ALL_FORMATS = [
-    BoundingBox3DFormat.XYZXYZ,
-    BoundingBox3DFormat.XYZLWH,
-    BoundingBox3DFormat.XYZLWHY,
-    BoundingBox3DFormat.XYZLWHYPR,
-]
 
 
 def _sample_with_counts(
@@ -85,7 +79,7 @@ class TestBoxFiltering:
         assert isinstance(out["boxes"], BoundingBoxes3D)
         assert out["boxes"].format == BoundingBox3DFormat.XYZLWHYPR
 
-    @pytest.mark.parametrize("fmt", _ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_format_agnostic(self, fmt: BoundingBox3DFormat) -> None:
         inputs, targets = _sample_with_counts(fmt=fmt)
         _, out = ObjectMinPointsFilter(min_points=2)(inputs, targets)
@@ -191,16 +185,22 @@ class TestStructureAgnostic:
         with pytest.raises(ValueError, match="multiple BoundingBoxes3D"):
             ObjectMinPointsFilter(min_points=1)(inputs, targets)
 
-    def test_multiple_point_clouds_raises(self) -> None:
+    def test_multiple_point_clouds_counts_are_summed(self) -> None:
+        # Per-box counts are 3/1/0 in "points" and 0/1/0 in "radar", so box 1
+        # only reaches min_points=2 by summing over both clouds.
         inputs, targets = _sample_with_counts()
-        inputs = {
-            "points": inputs["points"],
-            "extra_points": PointCloud3D(
-                inputs["points"].as_subclass(torch.Tensor).clone()
-            ),
-        }
-        with pytest.raises(ValueError, match="multiple PointCloud3D"):
-            ObjectMinPointsFilter(min_points=1)(inputs, targets)
+        inputs["radar"] = PointCloud3D(torch.tensor([[10.2, 0.0, 0.0, 1.0]]))
+        out_inputs, out = ObjectMinPointsFilter(min_points=2)(inputs, targets)
+        assert out["labels"].tolist() == [0, 1]
+        assert out_inputs["points"].shape[0] == 6
+        assert out_inputs["radar"].shape[0] == 1
+
+    def test_point_cloud_with_extra_channels(self) -> None:
+        # Clouds with different channel counts are counted on xyz only.
+        inputs, targets = _sample_with_counts()
+        inputs["radar"] = PointCloud3D(torch.tensor([[10.2, 0.0, 0.0, 1.0, 2.0, 3.0]]))
+        _, out = ObjectMinPointsFilter(min_points=2)(inputs, targets)
+        assert out["labels"].tolist() == [0, 1]
 
 
 class TestLabelsGetter:
@@ -242,10 +242,22 @@ class TestLabelsGetter:
         assert out["boxes"].shape[0] == 2
         assert out["labels"].shape[0] == 3
 
+    def test_default_getter_falls_back_to_label_like_key(self) -> None:
+        inputs, targets = _sample_with_counts()
+        targets = {"boxes": targets["boxes"], "gt_labels": targets["labels"]}
+        _, out = ObjectMinPointsFilter(min_points=1)(inputs, targets)
+        assert out["gt_labels"].tolist() == [0, 1]
+
+    def test_none_getter_is_pickleable(self) -> None:
+        f = ObjectMinPointsFilter(min_points=1, labels_getter=None)
+        restored = pickle.loads(pickle.dumps(f))
+        _, out = restored(*_sample_with_counts())
+        assert out["boxes"].shape[0] == 2
+
     def test_default_getter_missing_labels_with_boxes_raises(self) -> None:
         inputs, targets = _sample_with_counts()
         targets = {"boxes": targets["boxes"]}
-        with pytest.raises(ValueError, match="could not find a labels tensor"):
+        with pytest.raises(ValueError, match="could not find a label-like key"):
             ObjectMinPointsFilter(min_points=1)(inputs, targets)
 
     def test_getter_returning_copy_raises(self) -> None:
