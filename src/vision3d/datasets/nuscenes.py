@@ -35,6 +35,7 @@ from vision3d.datasets import FusionInputs, SampleTargets
 from vision3d.ops import accumulate_sweeps
 from vision3d.ops._rotation import (
     _quaternion_canonical,
+    _quaternion_multiply,
     _quaternion_to_euler,
     _quaternion_to_rotation_matrix,
     _rotation_matrix_to_quaternion,
@@ -1579,6 +1580,9 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
         map_resolution (float): Edge length in meters of a map cell. Each
             extent in ``map_size`` is rounded to a whole number of cells.
             Default: ``0.5``.
+        box_format (~vision3d.tensors.BoundingBox3DFormat or str): Format of
+            the returned boxes. One of ``"XYZLWHY"``, ``"XYZLWHYPR"``, or
+            ``"XYZLWHQ"``. Default: ``"XYZLWHY"``.
         download (bool, optional): If true, downloads the dataset from the
             internet and puts it in root directory. If dataset is already
             downloaded, it is not downloaded again. Only the small
@@ -1587,9 +1591,6 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
             <https://registry.opendata.aws/motional-nuscenes/>`_. With
             ``"map"`` in ``target_keys``, the map expansion is downloaded too,
             for any version.
-        box_format (~vision3d.tensors.BoundingBox3DFormat or str): Format of
-            the returned boxes. One of ``"XYZLWHY"``, ``"XYZLWHYPR"``, or
-            ``"XYZLWHQ"``. Default: ``"XYZLWHY"``.
     """
 
     # Camera ordering for consistent multi-camera tensor layout
@@ -1638,8 +1639,8 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
         num_sweeps: int = 1,
         map_size: tuple[float, float] = (100.0, 100.0),
         map_resolution: float = 0.5,
-        download: bool = False,
         box_format: BoundingBox3DFormat | str = BoundingBox3DFormat.XYZLWHY,
+        download: bool = False,
     ) -> None:
         if isinstance(box_format, str):
             box_format = BoundingBox3DFormat[box_format.upper()]
@@ -2111,8 +2112,9 @@ def _global_quaternions_to_lidar(
     Returns:
         Canonical unit quaternions ``[N, 4]`` in wxyz format (lidar frame).
     """
-    rot = global_to_lidar_rot @ _quaternion_to_rotation_matrix(rotation_wxyz)
-    return _quaternion_canonical(_rotation_matrix_to_quaternion(rot))
+    global_to_lidar_q = _rotation_matrix_to_quaternion(global_to_lidar_rot)
+    q = _quaternion_multiply(global_to_lidar_q, rotation_wxyz)
+    return _quaternion_canonical(q / q.norm(dim=-1, keepdim=True))
 
 
 def _layer_geometries(
