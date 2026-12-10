@@ -1579,9 +1579,6 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
         map_resolution (float): Edge length in meters of a map cell. Each
             extent in ``map_size`` is rounded to a whole number of cells.
             Default: ``0.5``.
-        box_format (~vision3d.tensors.BoundingBox3DFormat or str): Format of
-            the returned boxes. One of ``"XYZLWHY"``, ``"XYZLWHYPR"``, or
-            ``"XYZLWHQ"``. Default: ``"XYZLWHY"``.
         download (bool, optional): If true, downloads the dataset from the
             internet and puts it in root directory. If dataset is already
             downloaded, it is not downloaded again. Only the small
@@ -1590,6 +1587,9 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
             <https://registry.opendata.aws/motional-nuscenes/>`_. With
             ``"map"`` in ``target_keys``, the map expansion is downloaded too,
             for any version.
+        box_format (~vision3d.tensors.BoundingBox3DFormat or str): Format of
+            the returned boxes. One of ``"XYZLWHY"``, ``"XYZLWHYPR"``, or
+            ``"XYZLWHQ"``. Default: ``"XYZLWHY"``.
     """
 
     # Camera ordering for consistent multi-camera tensor layout
@@ -1638,8 +1638,8 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
         num_sweeps: int = 1,
         map_size: tuple[float, float] = (100.0, 100.0),
         map_resolution: float = 0.5,
-        box_format: BoundingBox3DFormat | str = BoundingBox3DFormat.XYZLWHY,
         download: bool = False,
+        box_format: BoundingBox3DFormat | str = BoundingBox3DFormat.XYZLWHY,
     ) -> None:
         if isinstance(box_format, str):
             box_format = BoundingBox3DFormat[box_format.upper()]
