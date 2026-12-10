@@ -33,7 +33,13 @@ from torchvision.tv_tensors._dataset_wrapper import parse_target_keys
 
 from vision3d.datasets import FusionInputs, SampleTargets
 from vision3d.ops import accumulate_sweeps
-from vision3d.ops._rotation import _quaternion_to_rotation_matrix, _wrap_angle
+from vision3d.ops._rotation import (
+    _quaternion_canonical,
+    _quaternion_to_euler,
+    _quaternion_to_rotation_matrix,
+    _rotation_matrix_to_quaternion,
+    _wrap_angle,
+)
 from vision3d.tensors import (
     BoundingBox3DFormat,
     BoundingBoxes3D,
@@ -42,6 +48,13 @@ from vision3d.tensors import (
     CameraIntrinsics,
     GridMask3D,
     PointCloud3D,
+)
+
+# Box formats that NuScenes3D can return.
+_BOX_FORMATS = (
+    BoundingBox3DFormat.XYZLWHY,
+    BoundingBox3DFormat.XYZLWHYPR,
+    BoundingBox3DFormat.XYZLWHQ,
 )
 
 # Detection class set used for evaluation, Mirrors
@@ -1531,7 +1544,7 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
     """`nuScenes <https://www.nuscenes.org/>`_ 3D object detection dataset.
 
     Returns samples in the **lidar frame** with annotations as
-    :class:`~vision3d.tensors.BoundingBoxes3D` in ``XYZLWHY`` format.
+    :class:`~vision3d.tensors.BoundingBoxes3D` in ``box_format``.
     Multi-camera images, intrinsics, and lidar-to-camera extrinsics are
     returned for all 6 cameras.
 
@@ -1566,6 +1579,9 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
         map_resolution (float): Edge length in meters of a map cell. Each
             extent in ``map_size`` is rounded to a whole number of cells.
             Default: ``0.5``.
+        box_format (BoundingBox3DFormat or str): Format of the returned boxes.
+            One of ``"XYZLWHY"``, ``"XYZLWHYPR"``, or ``"XYZLWHQ"``.
+            Default: ``"XYZLWHY"``.
         download (bool, optional): If true, downloads the dataset from the
             internet and puts it in root directory. If dataset is already
             downloaded, it is not downloaded again. Only the small
@@ -1622,8 +1638,17 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
         num_sweeps: int = 1,
         map_size: tuple[float, float] = (100.0, 100.0),
         map_resolution: float = 0.5,
+        box_format: BoundingBox3DFormat | str = BoundingBox3DFormat.XYZLWHY,
         download: bool = False,
     ) -> None:
+        if isinstance(box_format, str):
+            box_format = BoundingBox3DFormat[box_format.upper()]
+        if box_format not in _BOX_FORMATS:
+            supported = ", ".join(fmt.value for fmt in _BOX_FORMATS)
+            raise ValueError(
+                f"box_format must be one of {supported}, got {box_format.value}."
+            )
+        self.box_format = box_format
         self.target_keys: frozenset[str] = frozenset(
             parse_target_keys(
                 target_keys,
@@ -1771,7 +1796,7 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
             **targets** is a dict with the keys selected by ``target_keys``:
 
             - ``"boxes"``: :class:`BoundingBoxes3D` in lidar frame,
-              format ``XYZLWHY``.
+              format ``box_format``.
             - ``"labels"``: :class:`~torch.Tensor` of class indices.
             - ``"map"``: :class:`GridMask3D` ``[C, H, W]`` of booleans, one
               channel per entry of ``map_layers``. The patch is centered on
@@ -1920,14 +1945,14 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
         """Load annotations and convert from global to lidar frame.
 
         Returns:
-            Dict with ``"boxes"`` (:class:`BoundingBoxes3D`, XYZLWHY format),
-            ``"labels"`` (int tensor).
+            Dict with ``"boxes"`` (:class:`BoundingBoxes3D` in
+            ``box_format``), ``"labels"`` (int tensor).
         """
         global_to_lidar = torch.linalg.inv(lidar_to_global)
-        global_to_lidar_rot = global_to_lidar[:3, :3].numpy()
 
         label_ids: list[int] = []
         boxes: list[list[float]] = []
+        rotations: list[list[float]] = []
 
         for ann_token in sample["anns"]:
             ann = self._nusc.get("sample_annotation", ann_token)
@@ -1945,38 +1970,32 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
             # Dimensions: nuScenes stores (w, l, h), we want (l, w, h)
             w, l, h = ann["size"]
 
-            # Rotation: quaternion -> yaw
-            yaw = _quaternion_to_yaw(ann["rotation"], global_to_lidar_rot)
-
-            boxes.append(
-                [
-                    center_lidar[0].item(),
-                    center_lidar[1].item(),
-                    center_lidar[2].item(),
-                    l,
-                    w,
-                    h,
-                    yaw,
-                ]
-            )
+            boxes.append([*center_lidar.tolist(), l, w, h])
+            rotations.append(ann["rotation"])
 
         if not boxes:
             return {
                 "boxes": BoundingBoxes3D(
-                    torch.zeros(0, BoundingBox3DFormat.XYZLWHY.num_values),
-                    format=BoundingBox3DFormat.XYZLWHY,
+                    torch.zeros(0, self.box_format.num_values),
+                    format=self.box_format,
                 ),
                 "labels": torch.zeros(0, dtype=torch.int64),
             }
 
         boxes_tensor = torch.tensor(boxes, dtype=torch.float32)
-        # Wrap after cast, which can round yaw down to -pi.
-        boxes_tensor[:, 6] = _wrap_angle(boxes_tensor[:, 6])
+        rotation = _global_quaternions_to_lidar(
+            torch.tensor(rotations, dtype=torch.float64),
+            global_to_lidar[:3, :3].double(),
+        )
+        if self.box_format is not BoundingBox3DFormat.XYZLWHQ:
+            angles = _quaternion_to_euler(rotation)
+            if self.box_format is BoundingBox3DFormat.XYZLWHY:
+                angles = angles[:, :1]
+            # Wrap after the cast to float32, which can round angles to -pi.
+            rotation = _wrap_angle(angles.float())
+        boxes_tensor = torch.cat([boxes_tensor, rotation.float()], dim=1)
         return {
-            "boxes": BoundingBoxes3D(
-                boxes_tensor,
-                format=BoundingBox3DFormat.XYZLWHY,
-            ),
+            "boxes": BoundingBoxes3D(boxes_tensor, format=self.box_format),
             "labels": torch.tensor(label_ids, dtype=torch.int64),
         }
 
@@ -2079,24 +2098,21 @@ def _make_transform(translation: list[float], rotation_wxyz: list[float]) -> Ten
     return T
 
 
-def _quaternion_to_yaw(
-    rotation_wxyz: list[float], global_to_lidar_rot: np.ndarray
-) -> float:
-    """Convert a global-frame quaternion to yaw angle in lidar frame.
+def _global_quaternions_to_lidar(
+    rotation_wxyz: Tensor, global_to_lidar_rot: Tensor
+) -> Tensor:
+    """Rotate global-frame box quaternions into the lidar frame.
 
     Args:
-        rotation_wxyz: Quaternion in wxyz format (global frame).
+        rotation_wxyz: Box quaternions ``[N, 4]`` in wxyz format (global
+            frame).
         global_to_lidar_rot: ``[3, 3]`` rotation from global to lidar.
 
     Returns:
-        Yaw angle in radians.
+        Canonical unit quaternions ``[N, 4]`` in wxyz format (lidar frame).
     """
-    rot = _quaternion_to_rotation_matrix(
-        torch.tensor(rotation_wxyz, dtype=torch.float64)
-    )
-    # Box's local +X axis expressed in the lidar frame.
-    forward_lidar = global_to_lidar_rot @ rot.numpy() @ np.array([1.0, 0.0, 0.0])
-    return float(np.arctan2(forward_lidar[1], forward_lidar[0]))
+    rot = global_to_lidar_rot @ _quaternion_to_rotation_matrix(rotation_wxyz)
+    return _quaternion_canonical(_rotation_matrix_to_quaternion(rot))
 
 
 def _layer_geometries(
