@@ -48,8 +48,10 @@ def _ids(points: torch.Tensor) -> set[int]:
         {"keep": 1, "keep_ratio": 0.5},
         {"keep": -1},
         {"keep": (5, 2)},
+        {"keep": (1, 2, 3)},
         {"keep_ratio": 1.5},
         {"keep_ratio": (0.8, 0.2)},
+        {"keep_ratio": (0.2,)},
         {"keep": 1, "p_object": 1.5},
         {"keep": 1, "p": 2.0},
         {"keep": 1, "labels": [0], "labels_getter": None},
@@ -103,18 +105,25 @@ def test_keep_ratio() -> None:
     assert out["points"].shape[0] == 4 + 3 + _NBG
 
 
-@pytest.mark.parametrize(
-    ("kwargs", "bounds"),
-    [({"keep": (2, 5)}, (2, 5)), ({"keep_ratio": (0.25, 0.75)}, (2, 6))],
-)
-def test_range_is_sampled_per_object(
-    kwargs: dict[str, Any], bounds: tuple[int, int]
-) -> None:
+def test_keep_range_is_sampled_per_object() -> None:
+    draws = []
+    for _ in range(50):
+        ids = _ids(ObjectPointsSample(keep=(2, 5), p=1.0)(_sample())["points"])
+        draws.append((len(ids & _OBJ0), len(ids & _OBJ1)))
+    assert all(2 <= c <= 5 for draw in draws for c in draw)
+    assert len(set(draws)) > 1
+    assert any(c0 != c1 for c0, c1 in draws)
+
+
+def test_keep_ratio_range_is_sampled() -> None:
     counts = set()
     for _ in range(50):
-        out = ObjectPointsSample(**kwargs, p=1.0)(_sample())
-        counts.add(len(_ids(out["points"]) & _OBJ0))
-    assert all(bounds[0] <= c <= bounds[1] for c in counts)
+        ids = _ids(
+            ObjectPointsSample(keep_ratio=(0.25, 0.75), p=1.0)(_sample())["points"]
+        )
+        counts.add(len(ids & _OBJ0))
+    # round(0.25 * 8) = 2, round(0.75 * 8) = 6.
+    assert all(2 <= c <= 6 for c in counts)
     assert len(counts) > 1
 
 

@@ -108,8 +108,10 @@ class ObjectPointsSample(_RandomApplyTransform):
     above an object's point count leaves it unchanged (no oversampling).
 
     A point inside several boxes belongs to the first eligible one. Every
-    :class:`~vision3d.tensors.PointCloud3D` in the sample is thinned
-    independently. The sample must hold at most one ``BoundingBoxes3D`` set.
+    :class:`~vision3d.tensors.PointCloud3D` in the sample (e.g. lidar and
+    radar) is thinned: the same objects are eligible in each, but the targets
+    are drawn per cloud. The sample must hold at most one ``BoundingBoxes3D``
+    set.
 
     Args:
         keep: Number of points to keep per object, as an ``int`` or a
@@ -144,16 +146,19 @@ class ObjectPointsSample(_RandomApplyTransform):
             msg = "Exactly one of keep or keep_ratio must be set."
             raise ValueError(msg)
         if keep is not None:
-            keep = (keep, keep) if isinstance(keep, int) else keep
-            if not 0 <= keep[0] <= keep[1]:
+            lo, hi = (keep, keep) if isinstance(keep, int) else keep
+            if not 0 <= lo <= hi:
                 msg = f"keep must satisfy 0 <= min <= max, got {keep}."
                 raise ValueError(msg)
+            keep = (lo, hi)
         if keep_ratio is not None:
             if isinstance(keep_ratio, (int, float)):
                 keep_ratio = (keep_ratio, keep_ratio)
-            if not 0 <= keep_ratio[0] <= keep_ratio[1] <= 1:
+            lo, hi = keep_ratio
+            if not 0 <= lo <= hi <= 1:
                 msg = f"keep_ratio must satisfy 0 <= min <= max <= 1, got {keep_ratio}."
                 raise ValueError(msg)
+            keep_ratio = (lo, hi)
         if not 0 <= p_object <= 1:
             msg = f"p_object must be in [0, 1], got {p_object}."
             raise ValueError(msg)
