@@ -8,6 +8,7 @@ split is available on disk.They may be pointed at a custom location with the
 """
 
 import json
+import math
 import os
 from collections import defaultdict
 from pathlib import Path
@@ -41,7 +42,9 @@ from vision3d.datasets.nuscenes import (
     _NuScenesDB,
     _NuScenesMap,
 )
-from vision3d.tensors import GridMask3D
+from vision3d.ops import box3d_convert
+from vision3d.ops._rotation import _quaternion_to_rotation_matrix, _wrap_angle
+from vision3d.tensors import BoundingBox3DFormat, GridMask3D
 
 # Datasets return CPU tensors by convention.
 pytestmark = pytest.mark.skip_device("cuda")
@@ -304,6 +307,103 @@ def test_nuscenes3d_outputs_match_devkit(
     )
     assert torch.equal(targets["labels"], ref["labels"])
     torch.testing.assert_close(targets["boxes"], ref["boxes"], atol=1e-3, rtol=0)
+
+
+def _devkit_box_rotations(nusc: devkit_NuScenes, sample_token: str) -> torch.Tensor:
+    # Lidar-frame rotation matrices of the boxes ``NuScenes3D`` keeps.
+    sample = nusc.get("sample", sample_token)
+    _, lidar_boxes, _ = nusc.get_sample_data(sample["data"]["LIDAR_TOP"])
+    rotations = [
+        box.orientation.rotation_matrix
+        for box in lidar_boxes
+        if devkit_category_to_detection_name(box.name) is not None
+    ]
+    return torch.from_numpy(np.array(rotations).reshape(-1, 3, 3)).float()
+
+
+@pytest.fixture(scope="module")
+def datasets_9dof(mini_root: Path) -> dict[BoundingBox3DFormat, NuScenes3D]:
+    return {
+        fmt: NuScenes3D(mini_root, version="v1.0-mini", box_format=fmt)
+        for fmt in (BoundingBox3DFormat.XYZLWHYPR, BoundingBox3DFormat.XYZLWHQ)
+    }
+
+
+@pytest.mark.parametrize(
+    "box_format", [BoundingBox3DFormat.XYZLWHYPR, BoundingBox3DFormat.XYZLWHQ]
+)
+@settings(max_examples=20, deadline=None)
+@given(data=st.data())
+def test_nuscenes3d_9dof_boxes_match_devkit(
+    box_format: BoundingBox3DFormat,
+    devkit_db: devkit_NuScenes,
+    datasets: dict[str, NuScenes3D],
+    datasets_9dof: dict[BoundingBox3DFormat, NuScenes3D],
+    data: st.DataObject,
+) -> None:
+    """9-DoF boxes keep the full lidar-frame rotation of the devkit boxes."""
+    ds = datasets_9dof[box_format]
+    index = data.draw(st.integers(min_value=0, max_value=len(ds) - 1))
+    _, targets = ds[index]
+    _, targets_7dof = datasets["train"][index]
+    boxes = targets["boxes"]
+    assert boxes.format is box_format
+    assert boxes.shape[-1] == box_format.num_values
+    # Center and size are the same as in the default format.
+    torch.testing.assert_close(boxes[:, :6], targets_7dof["boxes"][:, :6])
+
+    quats = box3d_convert(boxes.as_subclass(torch.Tensor), box_format, "XYZLWHQ")[:, 6:]
+    rotations = _quaternion_to_rotation_matrix(quats)
+    ref = _devkit_box_rotations(devkit_db, ds._sample_tokens[index])
+    torch.testing.assert_close(rotations, ref, atol=1e-5, rtol=0)
+
+    if box_format is BoundingBox3DFormat.XYZLWHQ:
+        torch.testing.assert_close(
+            boxes[:, 6:].norm(dim=-1), torch.ones(len(boxes)), atol=1e-6, rtol=0
+        )
+        assert (boxes[:, 6] >= 0).all()
+    else:
+        yaw_diff = _wrap_angle(boxes[:, 6] - targets_7dof["boxes"][:, 6])
+        torch.testing.assert_close(
+            yaw_diff, torch.zeros_like(yaw_diff), atol=1e-4, rtol=0
+        )
+        angles = boxes[:, 6:]
+        assert ((angles > -math.pi) & (angles <= math.pi)).all()
+
+
+@pytest.mark.parametrize("box_format", ["XYZLWHY", "xyzlwhypr", "XYZLWHQ"])
+def test_box_format_accepts_strings(mini_root: Path, box_format: str) -> None:
+    ds = NuScenes3D(mini_root, version="v1.0-mini", box_format=box_format)
+    _, targets = ds[0]
+    assert targets["boxes"].format is BoundingBox3DFormat[box_format.upper()]
+
+
+@pytest.mark.parametrize("box_format", ["XYZXYZ", BoundingBox3DFormat.XYZLWH])
+def test_box_format_without_rotation_raises(
+    tmp_path: Path, box_format: BoundingBox3DFormat | str
+) -> None:
+    with pytest.raises(ValueError, match="box_format must be one of"):
+        NuScenes3D(tmp_path, box_format=box_format)
+
+
+@pytest.mark.parametrize(
+    "box_format",
+    [
+        BoundingBox3DFormat.XYZLWHY,
+        BoundingBox3DFormat.XYZLWHYPR,
+        BoundingBox3DFormat.XYZLWHQ,
+    ],
+)
+def test_empty_annotations_have_format_shape(
+    mini_root: Path, box_format: BoundingBox3DFormat
+) -> None:
+    ds = NuScenes3D(mini_root, version="v1.0-mini", box_format=box_format)
+    sample = ds._nusc.get("sample", ds._sample_tokens[0]).copy()
+    sample["anns"] = []
+    targets = ds._load_annotations(sample, torch.eye(4))
+    assert targets["boxes"].format is box_format
+    assert targets["boxes"].shape == (0, box_format.num_values)
+    assert targets["labels"].shape == (0,)
 
 
 def _devkit_multisweep(
