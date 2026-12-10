@@ -134,3 +134,9 @@ def test_none_labels_getter_leaves_labels() -> None:
 def test_negative_min_points_raises() -> None:
     with pytest.raises(ValueError, match="non-negative"):
         ObjectMinPointsFilter(-1)
+
+
+@pytest.mark.parametrize("min_points", [1.5, 2.0, True, "3", None])
+def test_non_int_min_points_raises(min_points: Any) -> None:
+    with pytest.raises(TypeError, match="must be an int"):
+        ObjectMinPointsFilter(min_points)

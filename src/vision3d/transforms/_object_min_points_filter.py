@@ -55,6 +55,9 @@ class ObjectMinPointsFilter(Transform):
         labels_getter: str | Callable[[Any], Any] | None = "default",
     ) -> None:
         super().__init__()
+        if isinstance(min_points, bool) or not isinstance(min_points, int):
+            msg = f"min_points must be an int, got {type(min_points).__name__}."
+            raise TypeError(msg)
         if min_points < 0:
             msg = f"min_points must be non-negative, got {min_points}."
             raise ValueError(msg)
