@@ -398,8 +398,9 @@ def test_empty_annotations_have_format_shape(
     mini_root: Path, box_format: BoundingBox3DFormat
 ) -> None:
     ds = NuScenes3D(mini_root, version="v1.0-mini", box_format=box_format)
-    sample = ds._nusc.get("sample", ds._sample_tokens[0])
-    targets = ds._load_annotations({**sample, "anns": []}, torch.eye(4))
+    sample = ds._nusc.get("sample", ds._sample_tokens[0]).copy()
+    sample["anns"] = []
+    targets = ds._load_annotations(sample, torch.eye(4))
     assert targets["boxes"].format is box_format
     assert targets["boxes"].shape == (0, box_format.num_values)
     assert targets["labels"].shape == (0,)
