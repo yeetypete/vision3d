@@ -39,6 +39,12 @@ class TestPointsInBoxes3D:
         assert mask[0, 0].item() is True  # inside rotated box
         assert mask[1, 0].item() is False  # outside rotated box
 
+    def test_zero_quaternion_is_identity(self) -> None:
+        boxes = torch.tensor([[0.0, 0, 0, 2, 2, 2, 0, 0, 0, 0]])
+        points = torch.tensor([[0.0, 0.0, 0.0], [0.9, 0.0, 0.0], [1.1, 0.0, 0.0]])
+        mask = points_in_boxes_3d(points, boxes, BoundingBox3DFormat.XYZLWHQ)
+        assert mask[:, 0].tolist() == [True, True, False]
+
     def test_yaw_rotation_asymmetric(self) -> None:
         # Box l=4, w=1 rotated +30 degrees; its length axis (local +x) points
         # to world (cos30, sin30). A point 1.8 along that axis is inside

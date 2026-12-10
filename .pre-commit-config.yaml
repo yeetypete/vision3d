@@ -18,16 +18,15 @@ repos:
       - id: pretty-format-json
         args: [--autofix]
         exclude: ^\.zed/
-      - id: sort-simple-yaml
       - id: trailing-whitespace
   - repo: https://github.com/pre-commit/mirrors-clang-format
-    rev: v21.1.2
+    rev: v23.1.5
     hooks:
       - id: clang-format
         files: \.(cpp|hpp|c|h|cu|cuh)$
         types: [file]
   - repo: https://github.com/DavidAnson/markdownlint-cli2
-    rev: v0.22.0
+    rev: v0.24.2
     hooks:
       - id: markdownlint-cli2
         exclude: ^CLAUDE\.md$

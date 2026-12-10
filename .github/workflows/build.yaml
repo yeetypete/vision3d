@@ -3,10 +3,6 @@ name: build
 on:
   workflow_call:
     inputs:
-      version:
-        description: "Version of the produced wheels and sdist (e.g. 0.1.0)."
-        type: string
-        required: true
       cache:
         description: "Whether the build should be cached."
         type: boolean
@@ -17,7 +13,7 @@ permissions: {}
 jobs:
   build:
     name: build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # Build with the oldest CUDA toolkit we support (CUDA 12.8) inside PyTorch's
     # manylinux_2_28 builder image. The resulting wheel is tagged
     # manylinux_2_28_x86_64, and runs on any NVIDIA driver that supports the
@@ -44,18 +40,15 @@ jobs:
           rm -rf /host/hostedtoolcache/* &
           wait
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up uv
-        uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
           enable-cache: ${{ inputs.cache }}
           cache-local-path: ${{ runner.temp }}/uv-cache
-          cache-suffix: build
-      - name: Set BUILD_VERSION
-        run: echo "BUILD_VERSION=${{ inputs.version }}" >> "$GITHUB_ENV"
       - name: Build
         # Pull torch from PyTorch's cu128 index to match this container's CUDA
         # toolkit (PyPI's default is cu130).
@@ -74,7 +67,7 @@ jobs:
             dist/*-linux_x86_64.whl
           rm dist/*-linux_x86_64.whl
       - name: Upload artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           if-no-files-found: error

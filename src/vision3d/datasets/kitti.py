@@ -5,18 +5,21 @@ import io
 import os
 import urllib.request
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from pathlib import Path
-from typing import Any, ClassVar, override
+from typing import Any, ClassVar, Literal, override
 
 import numpy as np
 import torch
 from torch import Tensor
 from torch.utils.data import Dataset
+from torchcodec.decoders import decode_image
 from torchvision.datasets.utils import download_and_extract_archive
-from torchvision.io import ImageReadMode, decode_image
+from torchvision.tv_tensors._dataset_wrapper import parse_target_keys
 
 from vision3d.datasets import FusionInputs, SampleTargets
+from vision3d.ops import points_in_image
+from vision3d.ops._rotation import _wrap_angle
 from vision3d.tensors import (
     BoundingBox3DFormat,
     BoundingBoxes3D,
@@ -54,6 +57,10 @@ class Kitti3D(Dataset[tuple[FusionInputs, SampleTargets | None]]):
 
         train (bool, optional): Use ``train`` split if true, else ``test`` split.
             Defaults to ``True``.
+        target_keys (collection of str or "all", optional): Target keys to
+            return. If ``None`` (default), returns ``"boxes"`` and
+            ``"labels"``. If ``"all"``, returns every available key. Can also be
+            a collection of strings for fine grained access.
         transforms (Callable, optional): A function/transform that takes input
             sample and its target as entry and returns a transformed version.
         download (bool, optional): If true, downloads the dataset from the internet
@@ -98,15 +105,26 @@ class Kitti3D(Dataset[tuple[FusionInputs, SampleTargets | None]]):
     )
     class_to_idx: ClassVar[dict[str, int]] = {name: i for i, name in enumerate(classes)}
 
+    _available_target_keys: ClassVar[frozenset[str]] = frozenset({"boxes", "labels"})
+    _default_target_keys: ClassVar[frozenset[str]] = frozenset({"boxes", "labels"})
+
     def __init__(
         self,
         root: str | os.PathLike[str],
         train: bool = True,
+        target_keys: Collection[str] | Literal["all"] | None = None,
         transforms: Any | None = None,
         download: bool = False,
         mini: bool = False,
         frames: Iterable[int] = range(10),
     ) -> None:
+        self.target_keys: frozenset[str] = frozenset(
+            parse_target_keys(
+                target_keys,
+                available=self._available_target_keys,
+                default=self._default_target_keys,
+            )
+        )
         self.root = Path(root)
         self.train = train
         self.transforms = transforms
@@ -152,7 +170,8 @@ class Kitti3D(Dataset[tuple[FusionInputs, SampleTargets | None]]):
               (lidar-to-camera).
             - ``"intrinsics"``: :class:`CameraIntrinsics` ``[1, 3, 3]``.
 
-            **targets** is a dict (training) or None (testing) with keys:
+            **targets** is None (testing) or a dict (training) with the keys
+            selected by ``target_keys``:
 
             - ``"boxes"``: :class:`BoundingBoxes3D` in lidar frame,
               format ``XYZLWHY``.
@@ -165,12 +184,11 @@ class Kitti3D(Dataset[tuple[FusionInputs, SampleTargets | None]]):
         calib = self._load_calib(base, frame_id)
         image = self._load_image(base, frame_id)
 
-        # Filter points to camera FOV using K @ extrinsics[:3, :]
+        # Filter points to the field of view of the camera.
         img_h, img_w = image.shape[2], image.shape[3]
         K = calib["intrinsics"][0]  # [3, 3]
         ext = calib["extrinsics"][0]  # [4, 4]
-        lidar_to_img = K @ ext[:3, :]  # [3, 4]
-        fov_mask = _get_fov_mask(points[:, :3], lidar_to_img, img_h, img_w)
+        fov_mask = points_in_image(points[:, :3], ext, K, (img_h, img_w))
         points = points[fov_mask]
 
         inputs: FusionInputs = {
@@ -182,9 +200,14 @@ class Kitti3D(Dataset[tuple[FusionInputs, SampleTargets | None]]):
             ),
         }
 
-        targets = None
+        targets: SampleTargets | None = None
         if self.train:
-            targets = self._load_targets(base, frame_id, calib)
+            annotations = self._load_targets(base, frame_id, calib)
+            targets = {}
+            if "boxes" in self.target_keys:
+                targets["boxes"] = annotations["boxes"]
+            if "labels" in self.target_keys:
+                targets["labels"] = annotations["labels"]
 
         if self.transforms is not None:
             inputs, targets = self.transforms(inputs, targets)
@@ -261,7 +284,7 @@ class Kitti3D(Dataset[tuple[FusionInputs, SampleTargets | None]]):
     def _load_image(self, base: Path, frame_id: str) -> Tensor:
         path = base / self.image_dir_name / f"{frame_id}.png"
         if path.exists():
-            img = decode_image(str(path), mode=ImageReadMode.RGB)  # [3, H, W] uint8
+            img = decode_image(path, mode="RGB")  # [3, H, W] uint8
             return img.unsqueeze(0).float() / 255.0
         return torch.zeros(1, 3, 1, 1)
 
@@ -338,7 +361,8 @@ class Kitti3D(Dataset[tuple[FusionInputs, SampleTargets | None]]):
         if not boxes_cam:
             return {
                 "boxes": BoundingBoxes3D(
-                    torch.zeros(0, 7), format=BoundingBox3DFormat.XYZLWHY
+                    torch.zeros(0, BoundingBox3DFormat.XYZLWHY.num_values),
+                    format=BoundingBox3DFormat.XYZLWHY,
                 ),
                 "labels": torch.zeros(0, dtype=torch.int64),
             }
@@ -384,7 +408,7 @@ def _cam_to_lidar_boxes(boxes_cam: Tensor, extrinsics: Tensor) -> Tensor:
 
     # Rotation: KITTI rotation_y is around camera Y (pointing down)
     # In lidar frame, yaw is around Z (pointing up)
-    yaw = -ry - np.pi / 2
+    yaw = _wrap_angle(-ry - np.pi / 2)
 
     return torch.stack(
         [
@@ -398,41 +422,6 @@ def _cam_to_lidar_boxes(boxes_cam: Tensor, extrinsics: Tensor) -> Tensor:
         ],
         dim=-1,
     )
-
-
-def _get_fov_mask(
-    points_3d: Tensor,
-    proj_matrix: Tensor,
-    img_h: int,
-    img_w: int,
-) -> Tensor:
-    """Get boolean mask for points that project into the camera image.
-
-    Args:
-        points_3d: ``[N, 3]`` 3D points.
-        proj_matrix: ``[3, 4]`` projection matrix that maps ``points_3d`` to
-            image coordinates (e.g. ``P2`` for camera-frame points, or
-            ``P2 @ R0 @ Tr`` for lidar-frame points).
-        img_h: Image height in pixels.
-        img_w: Image width in pixels.
-
-    Returns:
-        Boolean mask ``[N]``. True for points with positive depth that project
-        within image bounds.
-    """
-    n = points_3d.shape[0]
-    ones = torch.ones(n, 1, dtype=points_3d.dtype)
-    pts_hom = torch.cat([points_3d, ones], dim=1)  # [N, 4]
-
-    # Project: [3, 4] @ [4, N] -> [3, N]
-    pts_img = (proj_matrix @ pts_hom.T).T  # [N, 3]
-
-    depth = pts_img[:, 2]
-    u = pts_img[:, 0] / depth.clamp(min=1e-6)
-    v = pts_img[:, 1] / depth.clamp(min=1e-6)
-
-    valid = (depth > 0) & (u >= 0) & (u < img_w) & (v >= 0) & (v < img_h)
-    return valid
 
 
 class _HttpRangeFile(io.RawIOBase):

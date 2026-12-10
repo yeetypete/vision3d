@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 import torch
-from common_utils import make_bounding_boxes_3d
+from common_utils import ALL_BOX_FORMATS, make_bounding_boxes_3d
 from torchvision import tv_tensors
 
 from vision3d.tensors import BoundingBox3DFormat, BoundingBoxes3D, wrap
@@ -17,6 +17,7 @@ class TestBoundingBox3DFormat:
             (BoundingBox3DFormat.XYZLWH, False),
             (BoundingBox3DFormat.XYZLWHY, True),
             (BoundingBox3DFormat.XYZLWHYPR, True),
+            (BoundingBox3DFormat.XYZLWHQ, True),
         ],
     )
     def test_is_rotated(
@@ -25,31 +26,25 @@ class TestBoundingBox3DFormat:
         assert BoundingBox3DFormat.is_rotated(format) == is_rotated_expected
 
 
-FORMATS_AND_K = [
-    (BoundingBox3DFormat.XYZXYZ, 6),
-    (BoundingBox3DFormat.XYZLWH, 6),
-    (BoundingBox3DFormat.XYZLWHY, 7),
-    (BoundingBox3DFormat.XYZLWHYPR, 9),
-]
-
-
 class TestConstruction:
-    @pytest.mark.parametrize(("format", "k"), FORMATS_AND_K)
-    def test_instance(self, format: BoundingBox3DFormat, k: int) -> None:
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
+    def test_instance(self, format: BoundingBox3DFormat) -> None:
         bbox = make_bounding_boxes_3d(format=format, num_boxes=5)
         assert isinstance(bbox, torch.Tensor)
         assert isinstance(bbox, BoundingBoxes3D)
         assert bbox.ndim == 2
-        assert bbox.shape == (5, k)
+        assert bbox.shape == (5, format.num_values)
         assert bbox.format == format
 
-    @pytest.mark.parametrize(
-        "format",
-        ["XYZXYZ", "XYZLWH", "XYZLWHY", "XYZLWHYPR"],
-    )
-    def test_format_from_string(self, format: str) -> None:
-        bbox = BoundingBoxes3D(torch.rand(1, 9), format=format)
-        assert bbox.format == BoundingBox3DFormat[format]
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
+    def test_format_from_string(self, format: BoundingBox3DFormat) -> None:
+        bbox = BoundingBoxes3D(torch.rand(1, format.num_values), format=format.value)
+        assert bbox.format == format
+
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
+    def test_wrong_num_cols_raises(self, format: BoundingBox3DFormat) -> None:
+        with pytest.raises(ValueError, match="values per box"):
+            BoundingBoxes3D(torch.rand(1, format.num_values + 1), format=format)
 
     def test_1d_unsqueezed_to_2d(self) -> None:
         bbox = BoundingBoxes3D(
@@ -69,10 +64,12 @@ class TestConstruction:
             torch.zeros(1, 9, dtype=dtype), format=BoundingBox3DFormat.XYZLWHYPR
         )
 
-    @pytest.mark.parametrize(("format", "k"), FORMATS_AND_K)
-    def test_rejects_integer(self, format: BoundingBox3DFormat, k: int) -> None:
+    @pytest.mark.parametrize("format", ALL_BOX_FORMATS)
+    def test_rejects_integer(self, format: BoundingBox3DFormat) -> None:
         with pytest.raises(ValueError, match="floating point"):
-            BoundingBoxes3D(torch.zeros(1, k, dtype=torch.int32), format=format)
+            BoundingBoxes3D(
+                torch.zeros(1, format.num_values, dtype=torch.int32), format=format
+            )
 
     def test_wrapping_no_copy(self) -> None:
         tensor = torch.rand(3, 9)
@@ -82,6 +79,26 @@ class TestConstruction:
     def test_repr_includes_format(self) -> None:
         bbox = make_bounding_boxes_3d(format=BoundingBox3DFormat.XYZLWHYPR)
         assert "XYZLWHYPR" in repr(bbox)
+
+
+NON_TENSOR_OUTPUT_OPS: list[Callable[[BoundingBoxes3D], object]] = [
+    lambda b: b.cpu().numpy(),
+    lambda b: b.tolist(),
+    lambda b: b.max(dim=-1),
+]
+
+TENSOR_OUTPUT_OPS: list[Callable[[BoundingBoxes3D], torch.Tensor]] = [
+    lambda b: b + torch.rand(*b.shape),
+    lambda b: torch.rand(*b.shape) + b,
+    lambda b: b * torch.rand(*b.shape),
+    lambda b: b + 3,
+    lambda b: b + b,
+    lambda b: b.sum(),
+    lambda b: b.reshape(-1),
+    lambda b: b.int(),
+    lambda b: torch.stack([b, b]),
+    lambda b: torch.chunk(b, 2)[0],
+]
 
 
 class TestTorchFunction:
@@ -136,13 +153,15 @@ class TestTorchFunction:
         bbox = make_bounding_boxes_3d(format=BoundingBox3DFormat.XYZLWHYPR)
         original_format = bbox.format
 
+        ops: list[Callable[[BoundingBoxes3D], torch.Tensor]] = [
+            lambda b: b.clone(),
+            lambda b: b.to(torch.float64),
+            lambda b: b.detach(),
+        ]
         with tv_tensors.set_return_type(return_type):
-            for op in [
-                lambda b: b.clone(),
-                lambda b: b.to(torch.float64),
-                lambda b: b.detach(),
-            ]:
+            for op in ops:
                 result = op(bbox)
+                assert isinstance(result, BoundingBoxes3D)
                 assert result.format == original_format
 
     @pytest.mark.parametrize("return_type", ["Tensor", "TVTensor"])
@@ -163,15 +182,8 @@ class TestTorchFunction:
         assert type(output) is expected_type
         assert type(bbox) is original_type
 
-    @pytest.mark.parametrize(
-        "op",
-        [
-            lambda b: b.cpu().numpy(),
-            lambda b: b.tolist(),
-            lambda b: b.max(dim=-1),
-        ],
-    )
-    def test_no_tensor_output_op_no_wrapping(
+    @pytest.mark.parametrize("op", NON_TENSOR_OUTPUT_OPS)
+    def test_non_tensor_output_op_no_wrapping(
         self, op: Callable[[BoundingBoxes3D], object]
     ) -> None:
         bbox = make_bounding_boxes_3d()
@@ -179,23 +191,9 @@ class TestTorchFunction:
         assert type(output) is not BoundingBoxes3D
 
     @pytest.mark.parametrize("return_type", ["Tensor", "TVTensor"])
-    @pytest.mark.parametrize(
-        "op",
-        [
-            lambda b: b + torch.rand(*b.shape),
-            lambda b: torch.rand(*b.shape) + b,
-            lambda b: b * torch.rand(*b.shape),
-            lambda b: b + 3,
-            lambda b: b + b,
-            lambda b: b.sum(),
-            lambda b: b.reshape(-1),
-            lambda b: b.int(),
-            lambda b: torch.stack([b, b]),
-            lambda b: torch.chunk(b, 2)[0],
-        ],
-    )
-    def test_usual_operations(
-        self, return_type: str, op: Callable[[BoundingBoxes3D], object]
+    @pytest.mark.parametrize("op", TENSOR_OUTPUT_OPS)
+    def test_tensor_output_op_follows_return_type(
+        self, return_type: str, op: Callable[[BoundingBoxes3D], torch.Tensor]
     ) -> None:
         bbox = make_bounding_boxes_3d(num_boxes=2)
         with tv_tensors.set_return_type(return_type):
