@@ -181,6 +181,21 @@ def test_each_point_cloud_is_thinned() -> None:
     assert out["radar"].shape[0] == 0
 
 
+def test_point_clouds_share_eligible_objects() -> None:
+    torch.manual_seed(0)
+    outcomes = []
+    for _ in range(20):
+        sample = _sample()
+        sample["radar"] = PointCloud3D(sample["points"][::2])
+        out = ObjectPointsSample(keep=0, p_object=0.5, p=1.0)(sample)
+        lidar = [bool(_ids(out["points"]) & obj) for obj in (_OBJ0, _OBJ1)]
+        radar = [bool(_ids(out["radar"]) & obj) for obj in (_OBJ0, _OBJ1)]
+        assert lidar == radar
+        outcomes.append(tuple(lidar))
+    # Some draws must thin one object but not the other.
+    assert {(True, False), (False, True)} & set(outcomes)
+
+
 def test_without_boxes_is_noop() -> None:
     sample = _sample()
     del sample["boxes"]
