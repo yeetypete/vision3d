@@ -62,12 +62,23 @@ def test_invalid_args_raise(kwargs: dict[str, Any]) -> None:
         ObjectPointsSample(**kwargs)
 
 
+@pytest.mark.parametrize("keep", [1.5, 2.0, True, "3", (1, 2.5), (False, 2)])
+def test_non_int_keep_raises(keep: Any) -> None:
+    with pytest.raises(TypeError, match="must be an int"):
+        ObjectPointsSample(keep=keep)
+
+
 @pytest.mark.parametrize("labels_getter", ["default", None])
 def test_transform_convention(labels_getter: str | None) -> None:
     check_transform(
         ObjectPointsSample(keep=1, labels_getter=labels_getter, p=1.0),
         make_fusion_sample(),
     )
+
+
+def test_no_inputs_raises() -> None:
+    with pytest.raises(ValueError, match="at least one input"):
+        ObjectPointsSample(keep=1)()
 
 
 def test_p_zero_is_identity() -> None:
@@ -105,7 +116,22 @@ def test_keep_ratio() -> None:
     assert out["points"].shape[0] == 4 + 3 + _NBG
 
 
+@pytest.mark.parametrize(
+    ("n", "ratio", "expected"), [(1, 0.5, 1), (3, 0.1, 1), (10, 0.3, 3), (100, 0.07, 7)]
+)
+def test_keep_ratio_rounds_up(n: int, ratio: float, expected: int) -> None:
+    fmt = BoundingBox3DFormat.XYZLWHY
+    sample = {
+        "points": PointCloud3D(torch.zeros(n, 4)),
+        "boxes": BoundingBoxes3D(torch.tensor([box_at(0, 0, fmt=fmt)]), format=fmt),
+        "labels": torch.tensor([0]),
+    }
+    out = ObjectPointsSample(keep_ratio=ratio, p=1.0)(sample)
+    assert out["points"].shape[0] == expected
+
+
 def test_keep_range_is_sampled_per_object() -> None:
+    torch.manual_seed(0)
     draws = []
     for _ in range(50):
         ids = _ids(ObjectPointsSample(keep=(2, 5), p=1.0)(_sample())["points"])
@@ -116,13 +142,14 @@ def test_keep_range_is_sampled_per_object() -> None:
 
 
 def test_keep_ratio_range_is_sampled() -> None:
+    torch.manual_seed(0)
     counts = set()
     for _ in range(50):
         ids = _ids(
             ObjectPointsSample(keep_ratio=(0.25, 0.75), p=1.0)(_sample())["points"]
         )
         counts.add(len(ids & _OBJ0))
-    # round(0.25 * 8) = 2, round(0.75 * 8) = 6.
+    # ceil(0.25 * 8) = 2, ceil(0.75 * 8) = 6.
     assert all(2 <= c <= 6 for c in counts)
     assert len(counts) > 1
 
@@ -194,6 +221,17 @@ def test_point_clouds_share_eligible_objects() -> None:
         outcomes.append(tuple(lidar))
     # Some draws must thin one object but not the other.
     assert {(True, False), (False, True)} & set(outcomes)
+
+
+@pytest.mark.only_device("cuda")
+def test_boxes_on_other_device() -> None:
+    sample = _sample()
+    sample["boxes"] = BoundingBoxes3D(
+        sample["boxes"], format=sample["boxes"].format, device="cpu"
+    )
+    out = ObjectPointsSample(keep=0, labels=[0], p=1.0)(sample)
+    assert out["points"].is_cuda
+    assert _ids(out["points"]) == _OBJ1 | _BG
 
 
 def test_without_boxes_is_noop() -> None:

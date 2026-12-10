@@ -116,8 +116,9 @@ class ObjectPointsSample(_RandomApplyTransform):
     Args:
         keep: Number of points to keep per object, as an ``int`` or a
             ``(min, max)`` range (both ends inclusive).
-        keep_ratio: Fraction of each object's points to keep, rounded to the
-            nearest count, as a ``float`` or a ``(min, max)`` range.
+        keep_ratio: Fraction of each object's points to keep, rounded up, as a
+            ``float`` or a ``(min, max)`` range. Any ratio above ``0`` keeps at
+            least one point per object.
         p_object: Probability of thinning each object. Default: ``1.0``.
         labels: Only thin objects of these classes. ``None`` (the default)
             thins all objects.
@@ -146,7 +147,10 @@ class ObjectPointsSample(_RandomApplyTransform):
             msg = "Exactly one of keep or keep_ratio must be set."
             raise ValueError(msg)
         if keep is not None:
-            lo, hi = (keep, keep) if isinstance(keep, int) else keep
+            lo, hi = keep if isinstance(keep, (tuple, list)) else (keep, keep)
+            if any(isinstance(v, bool) or not isinstance(v, int) for v in (lo, hi)):
+                msg = f"keep must be an int or a (min, max) pair of ints, got {keep!r}."
+                raise TypeError(msg)
             if not 0 <= lo <= hi:
                 msg = f"keep must satisfy 0 <= min <= max, got {keep}."
                 raise ValueError(msg)
@@ -180,11 +184,15 @@ class ObjectPointsSample(_RandomApplyTransform):
             The sample with its point clouds thinned.
 
         Raises:
-            ValueError: If the sample holds more than one box set, or
-                ``labels`` is set and the labels cannot be located.
+            ValueError: If called with no inputs. If the sample holds more
+                than one box set. If ``labels`` is set and the labels cannot be
+                located.
         """
         # Overrides the base forward because ``labels_getter`` needs the nested
         # sample, which the base forward flattens before calling any hook.
+        if not inputs:
+            msg = "ObjectPointsSample.forward requires at least one input sample"
+            raise ValueError(msg)
         inputs = inputs if len(inputs) > 1 else inputs[0]
         flat_inputs, spec = tree_flatten(inputs)
         boxes = _find_boxes(flat_inputs)
@@ -228,6 +236,7 @@ class ObjectPointsSample(_RandomApplyTransform):
     def _thin(
         self, points: Tensor, boxes: Tensor, format: BoundingBox3DFormat
     ) -> Tensor:
+        boxes = boxes.to(points.device)
         assign = points_in_boxes_3d_indices(points, boxes, format)  # -1: background
         fg = (assign >= 0).nonzero().squeeze(1)
         counts = torch.bincount(assign[fg], minlength=boxes.shape[0])
@@ -253,4 +262,6 @@ class ObjectPointsSample(_RandomApplyTransform):
             return torch.randint(lo, hi + 1, (m,), device=device)
         assert self.keep_ratio is not None
         ratios = torch.empty(m, device=device).uniform_(*self.keep_ratio)
-        return torch.round(ratios * counts).long()
+        # The tolerance keeps float error (e.g. 0.07 * 100 = 7.000001) from
+        # rounding up to an extra point.
+        return torch.ceil(ratios * counts - 1e-3).long()
