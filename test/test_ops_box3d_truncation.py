@@ -5,7 +5,12 @@ import math
 import pytest
 import torch
 
-from vision3d.ops import box3d_corners, box3d_truncation, project_to_image
+from vision3d.ops import (
+    box3d_convert,
+    box3d_corners,
+    box3d_truncation,
+    project_to_image,
+)
 from vision3d.tensors import BoundingBox3DFormat
 
 FMT = BoundingBox3DFormat.XYZLWHYPR
@@ -253,6 +258,7 @@ class TestBox3dTruncation:
             BoundingBox3DFormat.XYZLWH: [[6.5, 0.0, 10.0, 2.0, 2.0, 2.0]],
             BoundingBox3DFormat.XYZLWHY: [[6.5, 0.0, 10.0, 2.0, 2.0, 2.0, 0.0]],
             BoundingBox3DFormat.XYZLWHYPR: [[6.5, 0.0, 10.0, 2.0, 2.0, 2.0, 0, 0, 0]],
+            BoundingBox3DFormat.XYZLWHQ: [[6.5, 0.0, 10.0, 2.0, 2.0, 2.0, 1, 0, 0, 0]],
         }
         results = [
             box3d_truncation(torch.tensor(b), fmt, identity_ext, simple_K, IMAGE_SIZE)
@@ -268,6 +274,31 @@ class TestBox3dTruncation:
         ext = torch.eye(4, dtype=dtype)
         truncation = box3d_truncation(boxes, FMT, ext, simple_K.to(dtype), IMAGE_SIZE)
         assert truncation.dtype == dtype
+
+    def test_quaternion_format_matches_euler(
+        self, simple_K: torch.Tensor, device: torch.device
+    ) -> None:
+        boxes, ext = _random_scene(0, 64, device)
+        boxes_q = box3d_convert(boxes, FMT, BoundingBox3DFormat.XYZLWHQ)
+        expected = box3d_truncation(boxes, FMT, ext, simple_K, IMAGE_SIZE)
+        got = box3d_truncation(
+            boxes_q, BoundingBox3DFormat.XYZLWHQ, ext, simple_K, IMAGE_SIZE
+        )
+        torch.testing.assert_close(got, expected, atol=1e-5, rtol=1e-5)
+
+    def test_integer_boxes_give_float(
+        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        # The fraction is not rounded to the integer dtype of the boxes.
+        fmt = BoundingBox3DFormat.XYZLWH
+        boxes = torch.tensor([[10, 0, 10, 20, 1, 2]])
+        got = box3d_truncation(boxes, fmt, identity_ext, simple_K, IMAGE_SIZE)
+        expected = box3d_truncation(
+            boxes.float(), fmt, identity_ext, simple_K, IMAGE_SIZE
+        )
+        assert got.dtype == torch.float32
+        assert 0 < got.item() < 1
+        torch.testing.assert_close(got, expected)
 
     def test_small_box_far_away(
         self, identity_ext: torch.Tensor, simple_K: torch.Tensor
@@ -345,10 +376,48 @@ class TestBox3dTruncation:
         assert got.device == boxes.device
         torch.testing.assert_close(got, expected)
 
-    def test_rejects_batched_cameras(self, simple_K: torch.Tensor) -> None:
+    def test_batched_cameras(
+        self, simple_K: torch.Tensor, device: torch.device
+    ) -> None:
+        # Each camera gives the result of the op with it alone.
+        boxes, _ext = _random_scene(0, 32, device)
+        ext = torch.stack([_random_scene(seed, 1, device)[1] for seed in range(6)])
+        K = simple_K.expand(6, 3, 3).clone()
+        K[::2, :2] *= 0.5  # half the cameras with another focal length
+        truncation = box3d_truncation(
+            boxes, FMT, ext.view(2, 3, 4, 4), K.view(2, 3, 3, 3), IMAGE_SIZE
+        )
+        assert truncation.shape == (2, 3, 32)
+        for c in range(6):
+            single = box3d_truncation(boxes, FMT, ext[c], K[c], IMAGE_SIZE)
+            torch.testing.assert_close(truncation.view(6, 32)[c], single)
+        assert ((truncation > 0) & (truncation < 1)).any()
+
+    def test_batched_cameras_broadcast(
+        self, simple_K: torch.Tensor, device: torch.device
+    ) -> None:
+        # One set of intrinsics shared by several extrinsics.
+        boxes, _ext = _random_scene(0, 8, device)
+        ext = torch.stack([_random_scene(seed, 1, device)[1] for seed in range(3)])
+        got = box3d_truncation(boxes, FMT, ext, simple_K, IMAGE_SIZE)
+        expected = box3d_truncation(
+            boxes, FMT, ext, simple_K.expand(3, 3, 3), IMAGE_SIZE
+        )
+        assert got.shape == (3, 8)
+        torch.testing.assert_close(got, expected)
+
+    def test_rejects_bad_shapes(self, simple_K: torch.Tensor) -> None:
         with pytest.raises(ValueError, match="extrinsics"):
             box3d_truncation(
-                torch.zeros(1, 9), FMT, torch.eye(4)[None], simple_K, IMAGE_SIZE
+                torch.zeros(1, 9), FMT, torch.eye(4)[:3], simple_K, IMAGE_SIZE
+            )
+        with pytest.raises(ValueError, match="broadcast"):
+            box3d_truncation(
+                torch.zeros(1, 9),
+                FMT,
+                torch.eye(4).expand(2, 4, 4),
+                simple_K.expand(3, 3, 3),
+                IMAGE_SIZE,
             )
 
     def test_mixed_dtype(
@@ -368,7 +437,7 @@ class TestBox3dTruncation:
         boxes = torch.tensor(
             [
                 [6.0, -0.2, 10.0, 2.0, 1.5, 1.0, 0.4, 0.2, -0.3],
-                [3.0, 0.5, 0.4, 2.0, 1.5, 3.0, 0.3, -0.2, 0.1],
+                [2.0, 0.5, 0.4, 2.0, 1.5, 3.0, 0.3, -0.2, 0.1],
             ],
             dtype=torch.float64,
             requires_grad=True,
@@ -379,12 +448,18 @@ class TestBox3dTruncation:
         def fn(b: torch.Tensor) -> torch.Tensor:
             return box3d_truncation(b, FMT, ext, K, IMAGE_SIZE)
 
+        # Both partly in view, so that the gradients are not trivially zero.
+        truncation = fn(boxes)
+        assert ((truncation > 0) & (truncation < 1)).all()
         assert torch.autograd.gradcheck(fn, (boxes,))
 
+    @pytest.mark.parametrize("batched", [False, True])
     def test_torch_compile(
-        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
+        self, batched: bool, identity_ext: torch.Tensor, simple_K: torch.Tensor
     ) -> None:
         boxes, ext = _random_scene(1, 16, identity_ext.device)
+        if batched:
+            ext = torch.stack([ext, identity_ext])
         compiled = torch.compile(box3d_truncation, fullgraph=True)
         expected = box3d_truncation(boxes, FMT, ext, simple_K, IMAGE_SIZE)
         got = compiled(boxes, FMT, ext, simple_K, IMAGE_SIZE)

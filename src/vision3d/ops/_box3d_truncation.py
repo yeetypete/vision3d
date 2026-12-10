@@ -35,36 +35,49 @@ def box3d_truncation(
     Args:
         boxes: 3D bounding boxes in the source frame ``[N, K]``.
         format: Format of the bounding boxes.
-        extrinsics: Source-to-camera transformation ``[4, 4]``.
-        intrinsics: Camera intrinsic matrix ``[3, 3]``. As in
+        extrinsics: Source-to-camera transformations ``[..., 4, 4]``, such
+            as the ``[C, 4, 4]`` :class:`~vision3d.tensors.CameraExtrinsics`
+            of ``C`` cameras.
+        intrinsics: Camera intrinsic matrices ``[..., 3, 3]``. Their batch
+            dimensions broadcast with those of ``extrinsics``. As in
             :func:`project_to_image`, the last row is not used.
-        image_size: Image height and width in pixels as ``(height, width)``.
+        image_size: Image height and width in pixels as ``(height, width)``,
+            shared by all cameras.
 
     Returns:
-        Truncation ``[N]`` in ``[0, 1]``, in the dtype of ``boxes``: 0 for a
-        box fully inside the field of view, and 1 for a box fully outside.
-        For a flat box (one size zero, or negligible against the others), it
-        is the fraction of its surface area outside instead. A box without
-        surface area, such as a point or a line segment, gives 1.
-    """
-    out_dtype = boxes.dtype
-    boxes, extrinsics, intrinsics = _promote(
-        boxes.to(torch.promote_types(boxes.dtype, torch.float64)),
-        extrinsics,
-        intrinsics,
+        Truncation ``[..., N]`` in ``[0, 1]`` of each box in each camera: 0
+        for a box fully inside the field of view, and 1 for a box fully
+        outside. For a flat box (one size zero, or negligible against the
+        others), it is the fraction of its surface area outside instead. A
+        box without surface area, such as a point or a line segment, gives
+        1. The dtype is that of floating point ``boxes``; integer boxes give
+        the promoted floating point dtype of the inputs. The leading
+        dimensions ``...`` are the broadcast batch dimensions of the
+        cameras, none for a single camera.
+
+    Raises:
+        ValueError: If the camera matrices do not have the shapes above or
+            do not broadcast.
+    """  # noqa: DOC502
+    boxes, extrinsics, intrinsics, out_dtype = _promote(boxes, extrinsics, intrinsics)
+    dtype = torch.promote_types(boxes.dtype, torch.float64)
+    boxes, extrinsics, intrinsics = (
+        boxes.to(dtype),
+        extrinsics.to(dtype),
+        intrinsics.to(dtype),
     )
 
-    whole = _box_faces_in_camera(boxes, format, extrinsics)  # [N, 6, 4, 3]
+    whole = _box_faces_in_camera(boxes, format, extrinsics)  # [..., N, 6, 4, 3]
     planes = _fov_planes(intrinsics, image_size)
     polygons = whole
-    empty = torch.zeros(whole.shape[:2], dtype=torch.bool, device=boxes.device)
+    empty = torch.zeros(whole.shape[:-2], dtype=torch.bool, device=boxes.device)
     for normal in planes:
         polygons, empty = _clip_polygons(polygons, empty, normal, 0.0)
-    inside = polygons.masked_fill(empty[..., None, None], 0.0)  # [N, 6, 8, 3]
+    inside = polygons.masked_fill(empty[..., None, None], 0.0)  # [..., N, 6, 8, 3]
     # Pad the unclipped faces to the clipped size, so that a box fully in
     # view yields bitwise equal measures and a truncation of exactly 0.
-    padding = whole[:, :, -1:].expand(-1, -1, len(planes), -1)
-    whole = torch.cat([whole, padding], dim=2)  # [N, 6, 8, 3]
+    padding = whole[..., -1:, :].expand(*whole.shape[:-2], len(planes), 3)
+    whole = torch.cat([whole, padding], dim=-2)  # [..., N, 6, 8, 3]
 
     # The volume of a solid is one third of the sum over its faces of the
     # vector area dotted with a point on the face, for the camera center as
@@ -72,20 +85,22 @@ def box3d_truncation(
     # through it and add nothing, so only box faces count. The factor of one
     # third cancels in the ratio, and so does the sign: a box with a negative
     # size, or a mirroring extrinsic, has inward oriented faces.
-    area_whole = _vector_area(whole)  # [N, 6, 3]
-    area_inside = _vector_area(inside)  # [N, 6, 3]
-    anchor = whole[:, :, 0]  # [N, 6, 3]
-    volume_whole = (area_whole * anchor).sum(dim=(1, 2))
-    volume_inside = (area_inside * anchor).sum(dim=(1, 2))
-    surface_whole = area_whole.norm(dim=-1).sum(dim=1)
-    surface_inside = area_inside.norm(dim=-1).sum(dim=1)
+    area_whole = _vector_area(whole)  # [..., N, 6, 3]
+    area_inside = _vector_area(inside)  # [..., N, 6, 3]
+    anchor = whole[..., 0, :]  # [..., N, 6, 3]
+    volume_whole = (area_whole * anchor).sum(dim=(-2, -1))
+    volume_inside = (area_inside * anchor).sum(dim=(-2, -1))
+    surface_whole = area_whole.norm(dim=-1).sum(dim=-1)
+    surface_inside = area_inside.norm(dim=-1).sum(dim=-1)
 
     # A box is flat when its shortest edge is negligible against its longest:
     # its volume is then lost to rounding. Edges from corner 0 to corners 1,
     # 3 and 4, as the first face is (0, 3, 2, 1) and the third (0, 4, 7, 3).
-    corner = whole[:, 0, 0, None]
-    edges = torch.stack([whole[:, 0, 3], whole[:, 0, 1], whole[:, 2, 1]], dim=1)
-    lengths = (edges - corner).norm(dim=-1)  # [N, 3]
+    corner = whole[..., 0, 0, None, :]  # [..., N, 1, 3]
+    edges = torch.stack(
+        [whole[..., 0, 3, :], whole[..., 0, 1, :], whole[..., 2, 1, :]], dim=-2
+    )  # [..., N, 3, 3]
+    lengths = (edges - corner).norm(dim=-1)  # [..., N, 3]
     rel_tol = torch.finfo(boxes.dtype).eps ** 0.5
     solid = lengths.amin(dim=-1) > rel_tol * lengths.amax(dim=-1)
 
