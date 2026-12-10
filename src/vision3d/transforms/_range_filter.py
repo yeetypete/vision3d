@@ -11,7 +11,12 @@ from vision3d.ops import extract_box3d_params
 from vision3d.tensors import BoundingBoxes3D, PointCloud3D, wrap
 
 from ._transform import Transform
-from ._utils import _find_boxes, _parse_labels_getter, _resolve_labels
+from ._utils import (
+    _filter_boxes_and_labels,
+    _find_boxes,
+    _parse_labels_getter,
+    _resolve_labels,
+)
 
 
 class RangeFilter3D(Transform):
@@ -110,14 +115,7 @@ class RangeFilter3D(Transform):
         """
         if isinstance(inpt, PointCloud3D):
             return self._filter_points(inpt)
-        valid = params["valid"]
-        if valid is None:
-            return inpt
-        if isinstance(inpt, BoundingBoxes3D):
-            return wrap(inpt[valid], like=inpt)
-        if any(inpt is label for label in params["labels"]):
-            return inpt[valid]
-        return inpt
+        return _filter_boxes_and_labels(inpt, params["valid"], params["labels"])
 
     def _filter_points(self, points: PointCloud3D) -> PointCloud3D:
         pts = points.as_subclass(Tensor)

@@ -8,7 +8,7 @@ from torch.utils._pytree import tree_leaves
 from torchvision.transforms.v2 import has_any
 from torchvision.transforms.v2.functional import is_pure_tensor
 
-from vision3d.tensors import BoundingBoxes3D
+from vision3d.tensors import BoundingBoxes3D, wrap
 
 
 def _find_boxes(flat_inputs: list[Any]) -> BoundingBoxes3D | None:
@@ -30,10 +30,30 @@ def _find_boxes(flat_inputs: list[Any]) -> BoundingBoxes3D | None:
     if len(boxes) > 1:
         msg = (
             "found multiple BoundingBoxes3D leaves in the sample; "
-            "RangeFilter3D supports exactly one box set"
+            "this transform supports exactly one box set"
         )
         raise ValueError(msg)
     return boxes[0] if boxes else None
+
+
+def _filter_boxes_and_labels(
+    inpt: Any, valid: Tensor | None, labels: tuple[Tensor, ...]
+) -> Any:
+    """Filter a boxes leaf or one of its label leaves by the box mask.
+
+    Returns:
+        ``inpt[valid]`` for the boxes and the ``labels`` (matched by
+        identity), otherwise ``inpt`` unchanged.
+    """
+    # TODO: Also mask other per-box annotations (e.g. velocities) once they
+    # exist; for now they must be passed via ``labels_getter``.
+    if valid is None:
+        return inpt
+    if isinstance(inpt, BoundingBoxes3D):
+        return wrap(inpt[valid], like=inpt)
+    if any(inpt is label for label in labels):
+        return inpt[valid]
+    return inpt
 
 
 def _resolve_labels(
