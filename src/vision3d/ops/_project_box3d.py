@@ -49,11 +49,15 @@ def project_box3d_to_image(
     Args:
         boxes: 3D bounding boxes in the source frame ``[N, K]``.
         format: Format of the bounding boxes.
-        extrinsics: Source-to-camera transformation ``[4, 4]``.
-        intrinsics: Camera intrinsic matrix ``[3, 3]``. As in
+        extrinsics: Source-to-camera transformations ``[..., 4, 4]``, such
+            as the ``[C, 4, 4]`` :class:`~vision3d.tensors.CameraExtrinsics`
+            of ``C`` cameras.
+        intrinsics: Camera intrinsic matrices ``[..., 3, 3]``. Their batch
+            dimensions broadcast with those of ``extrinsics``. As in
             :func:`project_to_image`, pixel coordinates are divided by the
             camera-frame depth, so the last row is not used.
-        image_size: Image height and width in pixels as ``(height, width)``.
+        image_size: Image height and width in pixels as ``(height, width)``,
+            shared by all cameras.
         near: Camera-frame depth of the clipping plane, in the units of the
             extrinsics. Must be positive. The field of view already excludes
             everything behind the camera, so the result converges as ``near``
@@ -62,25 +66,28 @@ def project_box3d_to_image(
             camera can see.
 
     Returns:
-        ``(boxes_2d, valid)`` where ``boxes_2d`` ``[N, 4]``, in the dtype of
-        ``boxes``, is the extent of the visible part of each box in
-        ``(x1, y1, x2, y2)`` pixel coordinates, and ``valid`` ``[N]`` is false
-        when no area of the box is visible, that is in front of the clipping
-        plane and inside the image, up to rounding. This includes a flat box
-        seen edge-on. The ``boxes_2d`` row of a box that is not valid is zero.
+        ``(boxes_2d, valid)`` where ``boxes_2d`` ``[..., N, 4]`` is the extent
+        of the visible part of each box in each camera in ``(x1, y1, x2, y2)``
+        pixel coordinates, and ``valid`` ``[..., N]`` is false when no area of
+        the box is visible, that is in front of the clipping plane and inside
+        the image, up to rounding. This includes a flat box seen edge-on. The
+        ``boxes_2d`` row of a box that is not valid is zero. ``boxes_2d`` has
+        the dtype of floating point ``boxes``; integer boxes give the promoted
+        floating point dtype of the inputs. The leading dimensions ``...`` are
+        the broadcast batch dimensions of the cameras, none for a single
+        camera.
 
     Raises:
         ValueError: If ``near`` is not positive, or the camera matrices do not
-            have the shapes above.
+            have the shapes above or do not broadcast.
     """
     if near <= 0:
         raise ValueError(f"near must be positive, got {near}")
-    out_dtype = boxes.dtype
-    boxes, extrinsics, intrinsics = _promote(boxes, extrinsics, intrinsics)
+    boxes, extrinsics, intrinsics, out_dtype = _promote(boxes, extrinsics, intrinsics)
     height, width = image_size
 
-    polygons = _box_faces_in_camera(boxes, format, extrinsics)  # [N, 6, 4, 3]
-    empty = torch.zeros(polygons.shape[:2], dtype=torch.bool, device=boxes.device)
+    polygons = _box_faces_in_camera(boxes, format, extrinsics)  # [..., N, 6, 4, 3]
+    empty = torch.zeros(polygons.shape[:-2], dtype=torch.bool, device=boxes.device)
     for normal in _fov_planes(intrinsics, image_size):
         polygons, empty = _clip_polygons(polygons, empty, normal, 0.0)
     normal_near = torch.tensor([0.0, 0.0, 1.0], dtype=boxes.dtype, device=boxes.device)
@@ -89,50 +96,75 @@ def project_box3d_to_image(
     # Faces entirely out of view hold arbitrary points; give them a safe
     # depth. They are excluded below.
     depth = polygons[..., 2].masked_fill(empty.unsqueeze(-1), 1.0)
-    uv = (polygons @ intrinsics[:2].T) / depth.unsqueeze(-1)  # [N, 6, 9, 2]
+    k_uv = intrinsics[..., None, None, :2, :].mT  # [..., 1, 1, 3, 2]
+    uv = (polygons @ k_uv) / depth.unsqueeze(-1)  # [..., N, 6, 9, 2]
 
     skip = empty[..., None, None]
-    uv_min = uv.masked_fill(skip, torch.inf).amin(dim=(1, 2))  # [N, 2]
-    uv_max = uv.masked_fill(skip, -torch.inf).amax(dim=(1, 2))  # [N, 2]
+    uv_min = uv.masked_fill(skip, torch.inf).amin(dim=-2)  # [..., N, 6, 2]
+    uv_max = uv.masked_fill(skip, -torch.inf).amax(dim=-2)  # [..., N, 6, 2]
+    box_min, box_max = uv_min.amin(dim=-2), uv_max.amax(dim=-2)  # [..., N, 2]
     # Clipped vertices lie on the image border up to rounding.
-    x1, y1 = uv_min[:, 0].clamp(0, width), uv_min[:, 1].clamp(0, height)
-    x2, y2 = uv_max[:, 0].clamp(0, width), uv_max[:, 1].clamp(0, height)
+    x1, y1 = box_min[..., 0].clamp(0, width), box_min[..., 1].clamp(0, height)
+    x2, y2 = box_max[..., 0].clamp(0, width), box_max[..., 1].clamp(0, height)
     boxes_2d = torch.stack([x1, y1, x2, y2], dim=-1)
 
     # The box has visible area when any of its clipped faces has. A face in a
     # plane through the camera projects to a line up to rounding, so require
-    # an extent above the rounding error of pixel coordinates.
-    has_area = (_polygon_area(uv).masked_fill(empty, 0.0) > 0).any(dim=1)
+    # its width across its longest extent, and the extent of the box, to be
+    # above the rounding error of pixel coordinates.
     tol = 16 * torch.finfo(boxes.dtype).eps * max(width, height)
-    valid = has_area & (x2 - x1 > tol) & (y2 - y1 > tol)  # [N]
+    length = (uv_max - uv_min).amax(dim=-1).masked_fill(empty, 0.0)  # [..., N, 6]
+    face_area = _polygon_area(uv).masked_fill(empty, 0.0)  # [..., N, 6]
+    has_area = (face_area > tol * length).any(dim=-1)
+    valid = has_area & (x2 - x1 > tol) & (y2 - y1 > tol)  # [..., N]
     boxes_2d = boxes_2d.masked_fill(~valid.unsqueeze(-1), 0.0)
     return boxes_2d.to(out_dtype), valid
 
 
 def _promote(
     boxes: Tensor, extrinsics: Tensor, intrinsics: Tensor
-) -> tuple[Tensor, Tensor, Tensor]:
-    """Check the camera shapes and bring all inputs to a common dtype and device.
+) -> tuple[Tensor, Tensor, Tensor, torch.dtype]:
+    """Check the inputs and bring them to a common dtype, device and batch shape.
 
     Returns:
-        ``(boxes, extrinsics, intrinsics)`` in the promoted dtype of the three
-        inputs, on the device of ``boxes``.
+        ``(boxes, extrinsics, intrinsics, out_dtype)``: the inputs in the
+        promoted floating point dtype of all three, on the device of
+        ``boxes``, with the camera batch dimensions broadcast against each
+        other; and the dtype of the outputs, which is that of ``boxes`` when
+        it is floating point and the promoted dtype otherwise.
 
     Raises:
-        ValueError: If ``extrinsics`` is not ``[4, 4]`` or ``intrinsics`` is
-            not ``[3, 3]``.
+        ValueError: If ``boxes`` is not ``[N, K]``, ``extrinsics`` is not
+            ``[..., 4, 4]`` or ``intrinsics`` is not ``[..., 3, 3]``, or the
+            batch dimensions of the cameras do not broadcast.
     """
-    if extrinsics.shape != (4, 4):
-        raise ValueError(f"extrinsics must be [4, 4], got {list(extrinsics.shape)}")
-    if intrinsics.shape != (3, 3):
-        raise ValueError(f"intrinsics must be [3, 3], got {list(intrinsics.shape)}")
+    if boxes.ndim != 2:
+        raise ValueError(f"boxes must be [N, K], got {list(boxes.shape)}")
+    if extrinsics.shape[-2:] != (4, 4):
+        msg = f"extrinsics must be [..., 4, 4], got {list(extrinsics.shape)}"
+        raise ValueError(msg)
+    if intrinsics.shape[-2:] != (3, 3):
+        msg = f"intrinsics must be [..., 3, 3], got {list(intrinsics.shape)}"
+        raise ValueError(msg)
+    try:
+        batch = torch.broadcast_shapes(extrinsics.shape[:-2], intrinsics.shape[:-2])
+    except RuntimeError as e:
+        msg = (
+            f"camera batch shapes {list(extrinsics.shape[:-2])} and "
+            f"{list(intrinsics.shape[:-2])} do not broadcast"
+        )
+        raise ValueError(msg) from e
     dtype = torch.promote_types(
         torch.promote_types(boxes.dtype, extrinsics.dtype), intrinsics.dtype
     )
+    if not dtype.is_floating_point:
+        dtype = torch.get_default_dtype()
+    out_dtype = boxes.dtype if boxes.dtype.is_floating_point else dtype
     return (
         boxes.to(dtype),
-        extrinsics.to(boxes.device, dtype),
-        intrinsics.to(boxes.device, dtype),
+        extrinsics.to(boxes.device, dtype).expand(*batch, 4, 4),
+        intrinsics.to(boxes.device, dtype).expand(*batch, 3, 3),
+        out_dtype,
     )
 
 
@@ -144,15 +176,17 @@ def _box_faces_in_camera(
     Args:
         boxes: 3D bounding boxes in the source frame ``[N, K]``.
         format: Format of the bounding boxes.
-        extrinsics: Source-to-camera transformation ``[4, 4]``.
+        extrinsics: Source-to-camera transformations ``[..., 4, 4]``.
 
     Returns:
-        Face vertices ``[N, 6, 4, 3]`` in cyclic order, as in ``_BOX_FACES``.
+        Face vertices ``[..., N, 6, 4, 3]`` in cyclic order, as in
+        ``_BOX_FACES``.
     """
-    rot, trans = extrinsics[:3, :3], extrinsics[:3, 3]
-    corners = box3d_corners(boxes, format) @ rot.T + trans  # [N, 8, 3]
+    rot = extrinsics[..., None, :3, :3]  # [..., 1, 3, 3]
+    trans = extrinsics[..., None, None, :3, 3]  # [..., 1, 1, 3]
+    corners = box3d_corners(boxes, format) @ rot.mT + trans  # [..., N, 8, 3]
     faces = torch.tensor(_BOX_FACES, device=boxes.device)
-    return corners[:, faces]
+    return corners[..., faces, :]
 
 
 def _fov_planes(intrinsics: Tensor, image_size: tuple[int, int]) -> list[Tensor]:
@@ -164,17 +198,19 @@ def _fov_planes(intrinsics: Tensor, image_size: tuple[int, int]) -> list[Tensor]
     exclude everything behind the camera.
 
     Args:
-        intrinsics: Camera intrinsic matrix ``[3, 3]``.
+        intrinsics: Camera intrinsic matrices ``[..., 3, 3]``.
         image_size: Image height and width in pixels as ``(height, width)``.
 
     Returns:
-        The 4 inward plane normals ``[3]``; each half-space is
-        ``p @ normal >= 0``.
+        The 4 inward plane normals ``[..., 1, 1, 1, 3]``, shaped to broadcast
+        with face polygons ``[..., N, 6, V, 3]``; each half-space is
+        ``(p * normal).sum(-1) >= 0``.
     """
     height, width = image_size
-    k_u, k_v = intrinsics[0], intrinsics[1]
+    k_u = intrinsics[..., None, None, None, 0, :]
+    k_v = intrinsics[..., None, None, None, 1, :]
     e_z = torch.zeros_like(k_u)
-    e_z[2] = 1.0
+    e_z[..., 2] = 1.0
     return [k_u, width * e_z - k_u, k_v, height * e_z - k_v]
 
 
@@ -192,13 +228,14 @@ def _clip_polygons(
         polygons: Vertices in cyclic order ``[..., V, 3]``.
         empty: Mask of polygons with no vertices ``[...]``; their vertices
             are arbitrary.
-        normal: Normal of the plane, pointing into the kept side ``[3]``.
+        normal: Normal of the plane, pointing into the kept side, broadcast
+            against the vertices ``[..., 1, 3]`` or ``[3]``.
         offset: Offset of the plane.
 
     Returns:
         ``(polygons, empty)`` with polygons ``[..., V + 1, 3]``.
     """
-    dist = polygons @ normal + offset  # [..., V]
+    dist = (polygons * normal).sum(dim=-1) + offset  # [..., V]
     following = polygons.roll(-1, dims=-2)
     dist_following = dist.roll(-1, dims=-1)
 
