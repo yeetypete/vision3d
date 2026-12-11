@@ -95,6 +95,10 @@ _TORCHVISION_V2_INHERITED_REF_TARGETS = {
     "AutoAugmentPolicy",
     "callable",
     "floats",
+    "torch.float32",
+    "torch.float64",
+    "torch.int32",
+    "torch.int64",
 }
 
 
