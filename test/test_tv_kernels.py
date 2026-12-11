@@ -329,6 +329,25 @@ class TestCenterCropIntrinsics:
         assert isinstance(output, CameraIntrinsics)
         assert output.image_size == (200, 300)
 
+    @pytest.mark.parametrize(
+        "output_size",
+        [[40, 37], [40, 39], [40, 41], [40, 67], [40, 69], [37, 64], [43, 61]],
+    )
+    def test_principal_point_matches_image_shift(self, output_size: list[int]) -> None:
+        h, w = 40, 64
+        v, u = h // 2, w // 2
+        image = torch.zeros(1, 1, h, w)
+        image[..., v, u] = 1.0
+        intrinsics = CameraIntrinsics(torch.eye(3)[None], image_size=(h, w))
+
+        out_image = F.center_crop(CameraImages(image), output_size=output_size)
+        out_intrinsics = F.center_crop(intrinsics, output_size=output_size)
+
+        out_v, out_u = divmod(int(out_image.argmax()), output_size[1])
+        torch.testing.assert_close(
+            out_intrinsics[0, :2, 2], torch.tensor([out_u - u, out_v - v]).float()
+        )
+
 
 class TestResizedCropIntrinsics:
     def test_preserves_type(self, intrinsics: CameraIntrinsics) -> None:
