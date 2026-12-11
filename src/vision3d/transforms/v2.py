@@ -110,6 +110,9 @@ _REFUSED: frozenset[str] = frozenset(
         # Cross-sample mixing
         "CutMix",
         "MixUp",
+        # Deprecated by torchvision. Casts all inputs, including 3D geometry.
+        # Use ToDtype(dtype, scale=True) instead.
+        "ConvertImageDtype",
     }
 )
 

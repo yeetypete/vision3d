@@ -34,6 +34,7 @@ from vision3d.transforms.v2 import _REFUSED, _UNWRAPPED
 _REFUSED_FACTORIES: dict[str, Callable[[], nn.Module]] = {
     "AugMix": v3d_v2.AugMix,
     "AutoAugment": v3d_v2.AutoAugment,
+    "ConvertImageDtype": lambda: v3d_v2.ConvertImageDtype(torch.uint8),
     "CutMix": lambda: v3d_v2.CutMix(num_classes=10),
     "ElasticTransform": v3d_v2.ElasticTransform,
     "FiveCrop": lambda: v3d_v2.FiveCrop(size=4),
