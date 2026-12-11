@@ -254,7 +254,7 @@ def _scale_object(entry: ObjectEntry, factors: Tensor, height_axis: int) -> Obje
         entry: Object to scale.
         factors: ``[3]`` scale factors in the box's ``(length, width, height)``
             order.
-        height_axis: Box size dimension that measures height.
+        height_axis: Local box axis that points up.
 
     Returns:
         A new entry with the scaled box and points.
@@ -453,9 +453,9 @@ class CopyPaste3D(Transform):
             ``((l_min, l_max), (w_min, w_max), (h_min, h_max))`` drawn
             independently per dimension of the box. ``(1.0, 1.0)`` disables
             scaling. Default: ``(1.0, 1.0)``.
-        height_axis: Box size dimension that measures height (``0`` = length,
-            ``1`` = width, ``2`` = height), whose bottom face anchors the
-            scaling. Default: ``2``.
+        height_axis: Local box axis that points up (``0`` = length,
+            ``1`` = width, ``2`` = height). Scaling is anchored at the centre of
+            the box face on the negative side of this axis. Default: ``2``.
         p: Probability of applying the augmentation. Default: ``1.0``.
         labels_getter: How to locate each sample's per-box label tensor, which
             is extended in sync with the pasted boxes. Pass a callable that

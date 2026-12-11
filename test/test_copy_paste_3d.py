@@ -979,7 +979,7 @@ class TestScaling:
         assert s.max() <= 1.5
         assert (s == s[:, :1]).all()
 
-    def test_per_dim_ranges_draw_independently(self) -> None:
+    def test_per_dim_ranges_bound_each_dimension(self) -> None:
         ranges = ((0.5, 0.6), (0.9, 1.0), (1.4, 1.5))
         cp = CopyPaste3D(target_counts={CAR: 10}, scale_range=ranges)
         torch.manual_seed(0)
@@ -1023,6 +1023,27 @@ class TestScaling:
         # The database keeps the unscaled object.
         assert torch.equal(src.box, src_box)
         assert torch.equal(src.points, src_points)
+
+    @pytest.mark.parametrize(("scale", "pasted"), [(1.0, True), (1.5, False)])
+    def test_overlap_check_sees_scaled_box(self, scale: float, pasted: bool) -> None:
+        fmt = BoundingBox3DFormat.XYZLWH
+        cp = CopyPaste3D(
+            target_counts={CAR: 2}, min_points=1, scale_range=(scale, scale)
+        )
+        inputs, targets = _single_object(fmt)
+        cp(inputs, targets)
+        # A neighbour 0.1 lengths away along x: free at scale 1, hit at 1.5.
+        neighbour = targets[0]["boxes"].as_subclass(torch.Tensor).clone()
+        neighbour[:, 0] += 1.1 * neighbour[:, 3]
+        scene = ({"points": PointCloud3D(torch.zeros(0, 3))},)
+        scene_targets = (
+            {
+                "boxes": BoundingBoxes3D(neighbour, format=fmt),
+                "labels": torch.tensor([CAR]),
+            },
+        )
+        _, out_targets = cp(scene, scene_targets)
+        assert (out_targets[0]["boxes"].shape[0] == 2) is pasted
 
     def test_scales_camera_only_objects(self) -> None:
         cp = CopyPaste3D(target_counts={CAR: 1}, scale_range=(2.0, 2.0))
