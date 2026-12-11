@@ -1086,7 +1086,9 @@ class CopyPaste3D(Transform):
                     cam_crop.mask.unsqueeze(0).unsqueeze(0).float().to(images.device)
                 )
                 resized_mask = (
-                    F.interpolate(src_mask, size=(target_h, target_w), mode="nearest")
+                    F.interpolate(
+                        src_mask, size=(target_h, target_w), mode="nearest-exact"
+                    )
                     .squeeze(0)
                     .squeeze(0)
                     .bool()

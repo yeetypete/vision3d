@@ -1844,6 +1844,9 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
 
             # Intrinsics
             K = torch.tensor(cam_calib["camera_intrinsic"], dtype=torch.float32)
+            # nuScenes places pixel centers on integers. Shift cx and cy by
+            # half a pixel to match CameraIntrinsics.
+            K[:2, 2] += 0.5
             intrinsics_list.append(K)
 
             # Extrinsics: lidar-to-camera

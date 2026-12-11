@@ -18,7 +18,8 @@ def project_to_image(
 
     Returns:
         ``(uv, depth)`` where ``uv`` is the pixel coordinates ``[N, 2]`` (u, v)
-        and ``depth`` is the camera-frame depth ``[N]``.
+        and ``depth`` is the camera-frame depth ``[N]``. Pixel coordinates
+        follow the convention of :class:`~vision3d.tensors.CameraIntrinsics`.
     """
     n = points_3d.shape[0]
     ones = torch.ones(n, 1, dtype=points_3d.dtype, device=points_3d.device)

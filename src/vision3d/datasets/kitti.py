@@ -308,6 +308,10 @@ class Kitti3D(Dataset[tuple[FusionInputs, SampleTargets | None]]):
 
         # P2: 3x4 projection matrix for left color camera
         p2 = calib_data["P2"].reshape(3, 4)
+        # KITTI places pixel centers on integers. Shift P2 by half a pixel to
+        # match CameraIntrinsics. Shifting all of P2 keeps the extrinsics
+        # correct.
+        p2[:2] += 0.5 * p2[2]
         K = p2[:, :3]
         intrinsics = torch.from_numpy(K).unsqueeze(0)  # [1, 3, 3]
 

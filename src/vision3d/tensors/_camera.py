@@ -118,6 +118,18 @@ class CameraIntrinsics(TVTensor):
 
     Each matrix maps from camera-frame 3D coordinates to pixel coordinates.
 
+    Pixel centers are at half-integers. The top-left pixel's center is at
+    ``(u, v) = (0.5, 0.5)``, and the image spans from ``(0, 0)`` at its
+    top-left corner to ``(w, h)`` at its bottom-right corner.
+
+    .. note::
+        OpenCV calibrations, including the KITTI and nuScenes intrinsics,
+        place pixel centers on integers. Add ``0.5`` to ``cx`` and ``cy`` to
+        convert them to this convention.
+        :class:`~vision3d.datasets.Kitti3D` and
+        :class:`~vision3d.datasets.NuScenes3D` apply this conversion when
+        loading.
+
     Image-space transforms (resize, crop, etc.) update these matrices.
     3D spatial transforms pass them through unchanged.
 

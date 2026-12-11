@@ -249,7 +249,9 @@ def _devkit_sample_outputs(
         cam_path, _, K = nusc.get_sample_data(cam_data["token"], selected_anntokens=[])
         img = np.array(Image.open(cam_path).convert("RGB"))
         images_list.append(torch.from_numpy(img).permute(2, 0, 1).float() / 255.0)
-        intrinsics_list.append(torch.from_numpy(K).float())
+        K = torch.from_numpy(K).float()
+        K[:2, 2] += 0.5  # NuScenes3D shifts to half-integer pixel centers
+        intrinsics_list.append(K)
         cam_to_global = _devkit_sensor_to_global(nusc, cam_data)
         lidar_to_cam = np.linalg.inv(cam_to_global) @ lidar_to_global
         extrinsics_list.append(torch.from_numpy(lidar_to_cam).float())
