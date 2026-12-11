@@ -15,6 +15,7 @@ from vision3d.tensors import (
     CameraExtrinsics,
     CameraImages,
     CameraIntrinsics,
+    GridMask3D,
     PointCloud3D,
 )
 
@@ -64,10 +65,14 @@ class FusionInputs(SampleInputs):
 class SampleTargets(TypedDict):
     """Per-frame ground-truth annotations.
 
+    Datasets return the keys selected by their ``target_keys`` argument.
+
     Attributes:
         boxes: 3D bounding boxes in the lidar frame.
         labels: Integer class labels, one per box.
+        map: Top-down map label grid in the lidar frame.
     """
 
-    boxes: BoundingBoxes3D
-    labels: Tensor
+    boxes: NotRequired[BoundingBoxes3D]
+    labels: NotRequired[Tensor]
+    map: NotRequired[GridMask3D]

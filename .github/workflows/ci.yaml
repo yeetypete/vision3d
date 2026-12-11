@@ -14,16 +14,16 @@ concurrency:
 
 jobs:
   pre-commit:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Run pre-commit hooks
-        uses: j178/prek-action@e98a699c41eb69ab013a45817a0406469a748f8d # v2
+        uses: j178/prek-action@7b101f8338a08d2bd6fdb3625e4e7692428763a3 # v3.1.1
 
   lint:
     permissions:
@@ -35,25 +35,48 @@ jobs:
       contents: read
     uses: ./.github/workflows/test.yaml
 
-  read-version:
-    runs-on: ubuntu-24.04
+  test-gpu:
+    # PRs from forks do not receive Modal secrets.
+    if: ${{ !github.event.pull_request.head.repo.fork }}
     permissions:
       contents: read
-    outputs:
-      version: ${{ steps.read.outputs.version }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-      - name: Read version.txt
-        id: read
-        run: echo "version=$(cat version.txt)" >> "$GITHUB_OUTPUT"
+    uses: ./.github/workflows/test-gpu.yaml
+    secrets:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
 
   build:
-    needs: read-version
     permissions:
       contents: read
     uses: ./.github/workflows/build.yaml
-    with:
-      version: ${{ needs.read-version.outputs.version }}
+
+  docs:
+    permissions:
+      contents: read
+      deployments: write
+    uses: ./.github/workflows/docs.yaml
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  required-checks-passed:
+    if: always()
+    needs:
+      - build
+      - docs
+      - lint
+      - pre-commit
+      - test
+      - test-gpu
+    runs-on: ubuntu-slim
+    permissions: {}
+    steps:
+      - name: Check required jobs passed
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          failing=$(echo "$NEEDS_JSON" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"')
+          if [ -n "$failing" ]; then
+            echo "$failing"
+            exit 1
+          fi

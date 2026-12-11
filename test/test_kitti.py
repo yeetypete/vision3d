@@ -97,6 +97,10 @@ class TestKitti3DConstruction:
         with pytest.raises(RuntimeError, match="not found"):
             Kitti3D(tmp_path, train=True)
 
+    def test_unavailable_target_keys_raise(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="not available"):
+            Kitti3D(tmp_path, target_keys={"boxes", "masks"})
+
     def test_str_repr(self, kitti_root: Path) -> None:
         ds = Kitti3D(kitti_root, train=True)
         assert isinstance(str(ds), str)
@@ -128,6 +132,22 @@ class TestKitti3DGetItem:
         assert targets is not None
         assert isinstance(targets["boxes"], BoundingBoxes3D)
         assert isinstance(targets["labels"], torch.Tensor)
+
+    @pytest.mark.parametrize(
+        ("target_keys", "keys"),
+        [
+            (None, {"boxes", "labels"}),
+            ("all", {"boxes", "labels"}),
+            ({"boxes"}, {"boxes"}),
+            ((), set()),
+        ],
+    )
+    def test_target_keys_select_targets(
+        self, kitti_root: Path, target_keys: Any, keys: set[str]
+    ) -> None:
+        _, targets = Kitti3D(kitti_root, target_keys=target_keys)[0]
+        assert targets is not None
+        assert targets.keys() == keys
 
     def test_target_none_test(self, kitti_root: Path) -> None:
         ds = Kitti3D(kitti_root, train=False)
@@ -165,6 +185,19 @@ class TestKitti3DGetItem:
         # Real frame 000000: Pedestrian at camera (1.84, 1.47, 8.41).
         # After conversion, lidar X should be roughly camera Z (~8.4).
         assert boxes[0, 0].abs() > 5.0
+
+    def test_yaw_wrapped(self, kitti_root: Path) -> None:
+        label_path = (
+            kitti_root / "Kitti3D" / "raw" / "training" / "label_2" / "000000.txt"
+        )
+        # rotation_y = 3 maps to yaw = -3 - pi/2, outside (-pi, pi].
+        label_path.write_text(_KITTI_LABEL_000000.replace(" 0.01\n", " 3.00\n"))
+
+        ds = Kitti3D(kitti_root, train=True)
+        _, targets = ds[0]
+        assert targets is not None
+        expected = torch.tensor(1.5 * np.pi - 3.0, dtype=torch.float32)
+        torch.testing.assert_close(targets["boxes"][0, 6], expected)
 
     def test_dontcare_filtered(self, kitti_root: Path) -> None:
         label_path = (

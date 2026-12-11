@@ -1,10 +1,11 @@
 """3D copy-paste data augmentation with lazy object database."""
 
+import functools
 import math
 from collections import defaultdict, deque
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, override
+from typing import Any, Literal, override
 
 import numpy as np
 import torch
@@ -12,9 +13,10 @@ import torch.nn.functional as F
 from PIL import Image, ImageDraw
 from torch import Tensor
 from torch.utils._pytree import tree_flatten, tree_unflatten
-from torchvision.tv_tensors import TVTensor
+from torchvision.transforms.v2 import has_any
 
 from vision3d.ops import (
+    box3d_convert,
     box3d_corners,
     box3d_overlap,
     extract_box3d_params,
@@ -28,9 +30,15 @@ from vision3d.tensors import (
     CameraExtrinsics,
     CameraImages,
     CameraIntrinsics,
+    GridMask3D,
     PointCloud3D,
 )
 from vision3d.transforms._transform import Transform
+from vision3d.transforms._utils import (
+    _default_batch_labels_getter,
+    _parse_labels_getter,
+    _resolve_labels,
+)
 
 
 @dataclass
@@ -55,7 +63,8 @@ class ObjectEntry:
     Attributes:
         points: Points in scene frame ``[M, 3+C]``, or ``None`` for
             camera-only entries.
-        box: Full box tensor ``[K]`` in its original format.
+        box: Full box tensor ``[K]`` in ``format``.
+        format: Format of ``box``.
         label: Integer class label.
         camera_crops: Per-camera crops, or None when no camera data is
             available.  ``camera_crops[i]`` is None if the object is not
@@ -64,6 +73,7 @@ class ObjectEntry:
 
     points: Tensor | None
     box: Tensor
+    format: BoundingBox3DFormat
     label: int
     camera_crops: list[CameraCrop | None] | None = field(default=None, repr=False)
 
@@ -237,86 +247,41 @@ def _apply_offset(
     return out
 
 
-def _scale_boxes_about_bottom(
-    boxes: Tensor,
-    fmt: BoundingBox3DFormat,
-    factors: Tensor,
-    height_axis: int,
-) -> Tensor:
-    """Return a copy of *boxes* scaled about their bottom-centre.
-
-    Each box's size is multiplied per-dimension by *factors* (in the box's own
-    length/width/height axes) while the centre of its bottom face is held
-    fixed, so objects grow or shrink from the ground up rather than from their
-    geometric centre. Equal factors scale isotropically; distinct factors
-    stretch the box per axis. The bottom face is the one facing negative
-    ``height_axis`` in the box's own frame, so the anchor stays correct under
-    pitch/roll and only the height-axis factor moves the centre.
+def _scale_object(entry: ObjectEntry, factors: Tensor, height_axis: int) -> ObjectEntry:
+    """Return a copy of *entry* scaled about the centre of its bottom face.
 
     Args:
-        boxes: ``[M, K]`` boxes.
-        fmt: Box format.
-        factors: ``[M, 3]`` per-box, per-dimension scale factors, in the box's
-            ``(length, width, height)`` axis order.
-        height_axis: Index (``0``, ``1``, or ``2``) of the height dimension.
+        entry: Object to scale.
+        factors: ``[3]`` scale factors in the box's ``(length, width, height)``
+            order.
+        height_axis: Box size dimension that measures height.
 
     Returns:
-        A new ``[M, K]`` tensor with updated position and size; rotation is
-        unchanged.
+        A new entry with the scaled box and points.
     """
-    centers, half_dims, rot = extract_box3d_params(boxes, fmt)
-    # Column ``height_axis`` of ``rot`` is the box's local "up" axis in world
-    # coordinates (its columns are the box's local axes).
-    axis_dir = rot[:, :, height_axis]  # [M, 3]
-    shift = (factors[:, height_axis] - 1.0) * half_dims[:, height_axis]  # [M]
-    new_centers = centers + shift.unsqueeze(-1) * axis_dir
-    new_half = half_dims * factors
-    out = boxes.clone()
-    if fmt is BoundingBox3DFormat.XYZXYZ:
-        out[:, :3] = new_centers - new_half
-        out[:, 3:6] = new_centers + new_half
+    centers, half_dims, rots = extract_box3d_params(
+        entry.box.unsqueeze(0), entry.format
+    )
+    center, half, rot = centers[0], half_dims[0], rots[0]
+    box = entry.box.clone()
+    factors = factors.to(box)
+    # Shift the centre along the box's own height axis so the bottom face stays put.
+    shift = (factors[height_axis] - 1) * half[height_axis]
+    new_center = center + shift * rot[:, height_axis]
+    if entry.format is BoundingBox3DFormat.XYZXYZ:
+        box[:3] = new_center - half * factors
+        box[3:6] = new_center + half * factors
     else:
-        out[:, :3] = new_centers
-        out[:, 3:6] = new_half * 2
-    return out
+        box[:3] = new_center
+        box[3:6] = 2 * half * factors
 
-
-def _scale_points_about_bottom(
-    points: Tensor,
-    box: Tensor,
-    fmt: BoundingBox3DFormat,
-    factors: Tensor,
-    height_axis: int,
-) -> Tensor:
-    """Return a copy of *points* scaled about *box*'s bottom-centre.
-
-    The points are mapped into the box's local frame, scaled per-dimension
-    about the bottom-centre anchor, and mapped back, so the result stays
-    consistent with :func:`_scale_boxes_about_bottom` under any rotation and for
-    anisotropic factors.
-
-    Args:
-        points: ``[P, 3+C]`` points in scene frame; only the first three columns
-            are transformed.
-        box: The single ``[K]`` source box the points belong to.
-        fmt: Box format.
-        factors: ``[3]`` per-dimension scale factors (box-local order).
-        height_axis: Index of the height dimension.
-
-    Returns:
-        A new ``[P, 3+C]`` tensor with the coordinates scaled.
-    """
-    centers, half_dims, rot = extract_box3d_params(box.unsqueeze(0), fmt)
-    center, rot0 = centers[0], rot[0]
-    anchor = torch.zeros(3, dtype=points.dtype, device=points.device)
-    anchor[height_axis] = -half_dims[0, height_axis]
-    out = points.clone()
-    # World offset -> box-local (local = R^T (p - c) = (p - c) @ R), scale about
-    # the anchor, then map back (p' = c + R local' = c + local' @ R^T).
-    local = (out[:, :3] - center) @ rot0
-    local = anchor + factors * (local - anchor)
-    out[:, :3] = center + local @ rot0.transpose(0, 1)
-    return out
+    points = entry.points
+    if points is not None:
+        # Scale in the box's local frame so the points follow it under rotation.
+        points = points.clone()
+        local = (points[:, :3].to(box) - center) @ rot
+        points[:, :3] = new_center + (local * factors) @ rot.T
+    return replace(entry, box=box, points=points)
 
 
 def _batch_hull_masks(
@@ -351,19 +316,22 @@ def _batch_hull_masks(
 
 
 _AxisRange = tuple[float, float]
-_OffsetRange = _AxisRange | Sequence[_AxisRange]
+_AxisRanges = _AxisRange | Sequence[_AxisRange]
 _OffsetStd = float | Sequence[float | None] | None
-_ScaleRange = _AxisRange | Sequence[_AxisRange]
+_SampleKey = Literal["points", "images", "extrinsics", "intrinsics", "boxes", "labels"]
 
 
-def _normalize_offset_range(offset_range: _OffsetRange) -> tuple[_AxisRange, ...]:
-    """Expand *offset_range* into one ``(min, max)`` pair per x/y/z axis.
+def _normalize_axis_ranges(
+    value: _AxisRanges, name: str
+) -> tuple[_AxisRange, _AxisRange, _AxisRange]:
+    """Expand *value* into one ``(min, max)`` pair per axis.
 
     Accepts a single ``(min, max)`` pair (broadcast to all three axes) or a
     sequence of three ``(min, max)`` pairs.
 
     Args:
-        offset_range: Offset range specification.
+        value: Range specification.
+        name: Argument name used in error messages.
 
     Returns:
         Tuple of three ``(min, max)`` float pairs.
@@ -373,8 +341,8 @@ def _normalize_offset_range(offset_range: _OffsetRange) -> tuple[_AxisRange, ...
         ValueError: If the shape is neither a pair nor three pairs, or any
             pair has ``min > max``.
     """
-    seq = list(offset_range)
-    msg_per_axis = "Each per-axis `offset_range` entry must be a (min, max) pair."
+    seq = list(value)
+    msg_per_axis = f"Each per-axis `{name}` entry must be a (min, max) pair."
     if (
         len(seq) == 2
         and isinstance(seq[0], (int, float))
@@ -393,15 +361,15 @@ def _normalize_offset_range(offset_range: _OffsetRange) -> tuple[_AxisRange, ...
             ranges.append((entry[0], entry[1]))
     else:
         msg = (
-            "`offset_range` should be a (min, max) pair applied to all axes "
+            f"`{name}` should be a (min, max) pair applied to all axes "
             "or a 3-tuple of (min, max) pairs."
         )
         raise ValueError(msg)
     for lo, hi in ranges:
         if lo > hi:
-            msg = "`offset_range` min must not exceed max."
+            msg = f"`{name}` min must not exceed max."
             raise ValueError(msg)
-    return tuple(ranges)
+    return ranges[0], ranges[1], ranges[2]
 
 
 def _normalize_offset_std(offset_std: _OffsetStd) -> tuple[float | None, ...]:
@@ -426,65 +394,6 @@ def _normalize_offset_std(offset_std: _OffsetStd) -> tuple[float | None, ...]:
         msg = "`offset_std` should be a float, None, or a 3-tuple."
         raise ValueError(msg)
     return seq
-
-
-def _normalize_scale_range(
-    scale_range: _ScaleRange,
-) -> tuple[tuple[_AxisRange, ...], bool]:
-    """Expand *scale_range* into one ``(min, max)`` pair per l/w/h dimension.
-
-    Accepts a single ``(min, max)`` pair, which is shared across all three
-    dimensions and drawn once per object (isotropic scaling), or a sequence of
-    three ``(min, max)`` pairs sampled independently per dimension (anisotropic
-    scaling).
-
-    Args:
-        scale_range: Scale range specification.
-
-    Returns:
-        ``(ranges, isotropic)`` where ``ranges`` is a tuple of three
-        ``(min, max)`` float pairs and ``isotropic`` is ``True`` when a single
-        shared pair was given.
-
-    Raises:
-        TypeError: If a per-dimension entry is a scalar rather than a pair.
-        ValueError: If the shape is neither a pair nor three pairs, any pair
-            has ``min > max``, or any bound is not positive.
-    """
-    seq = list(scale_range)
-    msg_per_axis = "Each per-axis `scale_range` entry must be a (min, max) pair."
-    if (
-        len(seq) == 2
-        and isinstance(seq[0], (int, float))
-        and isinstance(seq[1], (int, float))
-    ):
-        pair = (seq[0], seq[1])
-        ranges = [pair, pair, pair]
-        isotropic = True
-    elif len(seq) == 3:
-        ranges = []
-        for axis in seq:
-            if isinstance(axis, (int, float)):
-                raise TypeError(msg_per_axis)
-            entry = tuple(axis)
-            if len(entry) != 2:
-                raise ValueError(msg_per_axis)
-            ranges.append((entry[0], entry[1]))
-        isotropic = False
-    else:
-        msg = (
-            "`scale_range` should be a (min, max) pair applied to all "
-            "dimensions or a 3-tuple of (min, max) pairs."
-        )
-        raise ValueError(msg)
-    for lo, hi in ranges:
-        if lo <= 0 or hi <= 0:
-            msg = "`scale_range` values should be positive."
-            raise ValueError(msg)
-        if lo > hi:
-            msg = "`scale_range` min must not exceed max."
-            raise ValueError(msg)
-    return tuple(ranges), isotropic
 
 
 class CopyPaste3D(Transform):
@@ -536,25 +445,27 @@ class CopyPaste3D(Transform):
             before falling back to its original (un-jittered) pose. Larger
             values raise the chance of placing a genuinely jittered object in a
             crowded scene. Ignored when jittering is disabled. Default: ``5``.
-        scale_range: Random scale factor drawn uniformly per pasted object,
-            anchored at the object's bottom-centre (see ``height_axis``) so it
-            grows or shrinks from the ground up and keeps its resting height.
-            The scaled box and points are what the overlap check sees, so
-            placements stay collision-free at the scaled size. Either a single
-            ``(min, max)`` interval, drawn once and applied to all three
-            dimensions equally (isotropic, aspect ratio preserved), or a 3-tuple
-            of per-dimension intervals
-            ``((l_min, l_max), (w_min, w_max), (h_min, h_max))`` in the box's
-            ``(length, width, height)`` axis order, each sampled independently
-            (anisotropic, may distort shape). ``(1.0, 1.0)`` disables scaling.
-            Default: ``(1.0, 1.0)``.
-        height_axis: Index of the box size dimension that measures height,
-            used as the axis along which bottom-centre scaling is anchored.
-            ``0`` = length (x/dx), ``1`` = width (y/dy), ``2`` = height (z/dz).
-            Defaults to ``2`` for the common Z-up convention; datasets with a
-            different vertical axis can override it. Ignored when scaling is
-            disabled. Default: ``2``.
+        scale_range: Random scale factor drawn uniformly per pasted object
+            before the overlap check. Objects are scaled about the centre of
+            their bottom face, so they keep their resting height. Either a
+            single ``(min, max)`` interval, drawn once per object and applied to
+            all three dimensions, or a 3-tuple of intervals
+            ``((l_min, l_max), (w_min, w_max), (h_min, h_max))`` drawn
+            independently per dimension of the box. ``(1.0, 1.0)`` disables
+            scaling. Default: ``(1.0, 1.0)``.
+        height_axis: Box size dimension that measures height (``0`` = length,
+            ``1`` = width, ``2`` = height), whose bottom face anchors the
+            scaling. Default: ``2``.
         p: Probability of applying the augmentation. Default: ``1.0``.
+        labels_getter: How to locate each sample's per-box label tensor, which
+            is extended in sync with the pasted boxes. Pass a callable that
+            takes the batch and returns the label tensors stored in it, one per
+            sample, or ``None``. Alternatively, pass the string ``"default"``
+            (the default) to apply torchvision's heuristic to each mapping that
+            holds a box set, which finds the labels under a case-insensitive
+            ``"labels"`` key, or else the first key containing ``"label"``, and
+            raises if such a mapping has no such key, or pass ``None`` for a
+            batch without labels.
     """
 
     def __init__(
@@ -562,12 +473,13 @@ class CopyPaste3D(Transform):
         target_counts: dict[int, int],
         min_points: int = 5,
         max_database_size: int | None = None,
-        offset_range: _OffsetRange = (0.0, 0.0),
+        offset_range: _AxisRanges = (0.0, 0.0),
         offset_std: _OffsetStd = None,
         max_jitter_attempts: int = 5,
-        scale_range: _ScaleRange = (1.0, 1.0),
+        scale_range: _AxisRanges = (1.0, 1.0),
         height_axis: int = 2,
         p: float = 1.0,
+        labels_getter: str | Callable[[Any], Any] | None = "default",
     ) -> None:
         super().__init__()
         if not (0.0 <= p <= 1.0):
@@ -585,8 +497,11 @@ class CopyPaste3D(Transform):
         if height_axis not in (0, 1, 2):
             msg = "`height_axis` should be 0, 1, or 2."
             raise ValueError(msg)
-        self.scale_range, self._isotropic_scale = _normalize_scale_range(scale_range)
-        self.offset_range = _normalize_offset_range(offset_range)
+        self.offset_range = _normalize_axis_ranges(offset_range, "offset_range")
+        self.scale_range = _normalize_axis_ranges(scale_range, "scale_range")
+        if any(lo <= 0 for lo, _ in self.scale_range):
+            msg = "`scale_range` values should be positive."
+            raise ValueError(msg)
         self.offset_std = _normalize_offset_std(offset_std)
         for (lo, hi), std in zip(self.offset_range, self.offset_std):
             if std is not None and std <= 0:
@@ -606,11 +521,33 @@ class CopyPaste3D(Transform):
         self.height_axis = height_axis
         self._jitter = any(r != (0.0, 0.0) for r in self.offset_range)
         self._scale = any(r != (1.0, 1.0) for r in self.scale_range)
+        # A single (min, max) pair draws one factor per object for all dimensions.
+        self._isotropic_scale = isinstance(scale_range[0], (int, float))
         self.p = p
+        self.labels_getter = labels_getter
+        self._labels_getter = _parse_labels_getter(
+            labels_getter, default=_default_batch_labels_getter
+        )
 
         self._database: dict[int, deque[ObjectEntry]] = defaultdict(
-            lambda: deque(maxlen=self.max_database_size)
+            functools.partial(deque, maxlen=self.max_database_size)
         )
+
+    @override
+    def check_inputs(self, flat_inputs: list[Any]) -> None:
+        """Reject grid inputs.
+
+        Raises:
+            TypeError: If any :class:`~vision3d.tensors.GridMask3D` is
+                present.
+        """
+        if has_any(flat_inputs, GridMask3D):
+            msg = (
+                f"{type(self).__name__} cannot operate on samples that contain "
+                f"grids: pasted objects change the scene, so grid contents "
+                f"would no longer match it."
+            )
+            raise TypeError(msg)
 
     @override
     def forward(self, *inputs: Any) -> Any:
@@ -619,15 +556,24 @@ class CopyPaste3D(Transform):
         Accepts any pytree structure containing
         :class:`~vision3d.tensors.PointCloud3D`,
         :class:`~vision3d.tensors.BoundingBoxes3D`, and optionally camera
-        tensors and plain-tensor labels.
+        tensors and per-box labels located via ``labels_getter``.
 
         Returns:
             The same pytree structure with modified leaves.
         """
-        flat_inputs, spec = tree_flatten(inputs if len(inputs) > 1 else inputs[0])
+        inputs = inputs if len(inputs) > 1 else inputs[0]
+        flat_inputs, spec = tree_flatten(inputs)
         self.check_inputs(flat_inputs)
 
-        batch_inputs, batch_targets = self._extract_samples(flat_inputs)
+        if not has_any(flat_inputs, BoundingBoxes3D):
+            return tree_unflatten(flat_inputs, spec)
+
+        labels = _resolve_labels(self._labels_getter(inputs), flat_inputs, None)
+        position = {id(leaf): i for i, leaf in enumerate(flat_inputs)}
+        label_indices = [position[id(label)] for label in labels]
+        batch_inputs, batch_targets, slots = self._extract_samples(
+            flat_inputs, label_indices
+        )
 
         for inp, tgt in zip(batch_inputs, batch_targets):
             self._extract_objects(inp, tgt)
@@ -642,45 +588,50 @@ class CopyPaste3D(Transform):
             output_inputs.append(new_inp)
             output_targets.append(new_tgt)
 
-        self._insert_outputs(flat_inputs, output_inputs, output_targets)
+        self._insert_outputs(flat_inputs, slots, output_inputs, output_targets)
         return tree_unflatten(flat_inputs, spec)
 
     def _extract_samples(
-        self, flat_inputs: list[Any]
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        self, flat_inputs: list[Any], label_indices: list[int]
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[_SampleKey, int]]]:
         """Group flat pytree leaves into per-sample input and target dicts.
 
+        Args:
+            flat_inputs: Leaves from :func:`torch.utils._pytree.tree_flatten`.
+            label_indices: Positions of the per-sample label tensors in
+                ``flat_inputs``, in batch order, or empty when the batch has no
+                labels.
+
         Returns:
-            ``(batch_inputs, batch_targets)``: Lists of per-sample dicts.
+            ``(batch_inputs, batch_targets, slots)``: Lists of per-sample dicts,
+            and for each sample the position in ``flat_inputs`` of every leaf
+            stored under each key.
 
         Raises:
             TypeError: If required types are missing or counts don't match.
         """
-        points: list[PointCloud3D] = []
-        boxes: list[BoundingBoxes3D] = []
-        images: list[CameraImages] = []
-        extrinsics: list[CameraExtrinsics] = []
-        intrinsics: list[CameraIntrinsics] = []
-        labels: list[Tensor] = []
+        points: list[int] = []
+        boxes: list[int] = []
+        images: list[int] = []
+        extrinsics: list[int] = []
+        intrinsics: list[int] = []
 
-        for obj in flat_inputs:
+        for i, obj in enumerate(flat_inputs):
             if isinstance(obj, PointCloud3D):
-                points.append(obj)
+                points.append(i)
             elif isinstance(obj, BoundingBoxes3D):
-                boxes.append(obj)
+                boxes.append(i)
             elif isinstance(obj, CameraImages):
-                images.append(obj)
+                images.append(i)
             elif isinstance(obj, CameraExtrinsics):
-                extrinsics.append(obj)
+                extrinsics.append(i)
             elif isinstance(obj, CameraIntrinsics):
-                intrinsics.append(obj)
-            elif isinstance(obj, Tensor) and not isinstance(obj, TVTensor):
-                labels.append(obj)
+                intrinsics.append(i)
 
         n = len(boxes)
         has_points = len(points) > 0
         has_cameras = len(images) > 0
-        has_labels = len(labels) > 0
+        has_labels = len(label_indices) > 0
 
         mismatched: list[str] = []
         if has_points and len(points) != n:
@@ -691,8 +642,8 @@ class CopyPaste3D(Transform):
             mismatched.append(f"CameraExtrinsics ({len(extrinsics)})")
         if has_cameras and len(intrinsics) != n:
             mismatched.append(f"CameraIntrinsics ({len(intrinsics)})")
-        if has_labels and len(labels) != n:
-            mismatched.append(f"plain tensors ({len(labels)})")
+        if has_labels and len(label_indices) != n:
+            mismatched.append(f"label tensors ({len(label_indices)})")
         if mismatched:
             raise TypeError(
                 f"{type(self).__name__}() requires equal sized lists of "
@@ -702,8 +653,9 @@ class CopyPaste3D(Transform):
 
         batch_inputs: list[dict[str, Any]] = []
         batch_targets: list[dict[str, Any]] = []
+        slots: list[dict[_SampleKey, int]] = []
         for i in range(n):
-            inp: dict[str, Any] = {}
+            inp: dict[_SampleKey, int] = {}
             if has_points:
                 inp["points"] = points[i]
             if has_cameras:
@@ -711,50 +663,28 @@ class CopyPaste3D(Transform):
                 inp["extrinsics"] = extrinsics[i]
                 inp["intrinsics"] = intrinsics[i]
 
-            tgt: dict[str, Any] = {"boxes": boxes[i]}
+            tgt: dict[_SampleKey, int] = {"boxes": boxes[i]}
             if has_labels:
-                tgt["labels"] = labels[i]
+                tgt["labels"] = label_indices[i]
 
-            batch_inputs.append(inp)
-            batch_targets.append(tgt)
+            batch_inputs.append({key: flat_inputs[j] for key, j in inp.items()})
+            batch_targets.append({key: flat_inputs[j] for key, j in tgt.items()})
+            slots.append(inp | tgt)
 
-        return batch_inputs, batch_targets
+        return batch_inputs, batch_targets, slots
 
     def _insert_outputs(
         self,
         flat_inputs: list[Any],
+        slots: list[dict[_SampleKey, int]],
         output_inputs: list[dict[str, Any]],
         output_targets: list[dict[str, Any]],
     ) -> None:
-        """Replace modified leaves in *flat_inputs* in-place.
-
-        Uses per-type counters to walk through the flat list and replace
-        each leaf with the corresponding value from the output dicts.
-        """
-        c_pts = 0
-        c_img = 0
-        c_box = 0
-        c_lbl = 0
-
-        for i, obj in enumerate(flat_inputs):
-            if isinstance(obj, PointCloud3D):
-                flat_inputs[i] = output_inputs[c_pts]["points"]
-                c_pts += 1
-            elif isinstance(obj, CameraImages):
-                new_img = output_inputs[c_img].get("images")
-                if new_img is not None:
-                    flat_inputs[i] = new_img
-                c_img += 1
-            elif isinstance(obj, BoundingBoxes3D):
-                flat_inputs[i] = output_targets[c_box]["boxes"]
-                c_box += 1
-            elif isinstance(obj, (CameraExtrinsics, CameraIntrinsics)):
-                pass  # never modified by copy-paste
-            elif isinstance(obj, Tensor) and not isinstance(obj, TVTensor):
-                new_lbl = output_targets[c_lbl].get("labels")
-                if new_lbl is not None:
-                    flat_inputs[i] = new_lbl
-                c_lbl += 1
+        """Write each sample's output leaves back into *flat_inputs* in-place."""
+        for slot, out_inp, out_tgt in zip(slots, output_inputs, output_targets):
+            outputs = out_inp | out_tgt
+            for key, i in slot.items():
+                flat_inputs[i] = outputs[key]
 
     def _has_camera_data(self, inputs: dict[str, Any]) -> bool:
         return "images" in inputs and "extrinsics" in inputs and "intrinsics" in inputs
@@ -798,7 +728,8 @@ class CopyPaste3D(Transform):
             label = int(labels[j].item())
             entry = ObjectEntry(
                 points=obj_points.detach().cpu() if obj_points is not None else None,
-                box=boxes[j].detach().cpu(),
+                box=boxes[j].detach().to("cpu", copy=True),
+                format=fmt,
                 label=label,
                 camera_crops=camera_crops_map.get(j),
             )
@@ -852,7 +783,7 @@ class CopyPaste3D(Transform):
                 mask, (x_min, y_min, x_max, y_max), _depth = hull_result
                 crop = images[cam_idx, :, y_min : y_max + 1, x_min : x_max + 1]
                 result[j][cam_idx] = CameraCrop(
-                    crop=crop.detach().cpu(),
+                    crop=crop.detach().to("cpu", copy=True),
                     mask=mask.detach().cpu(),
                     bbox=(x_min, y_min, x_max, y_max),
                 )
@@ -923,64 +854,15 @@ class CopyPaste3D(Transform):
         ]
         return torch.stack(cols, dim=1)
 
-    def _sample_scales(self, n: int, device: torch.device) -> Tensor:
-        """Draw ``n`` per-object ``(l, w, h)`` scale factors from ``scale_range``.
-
-        When ``scale_range`` was given as a single interval the scaling is
-        isotropic: one factor is drawn per object and shared across all three
-        dimensions, preserving the aspect ratio. When it was given per axis,
-        each dimension is sampled independently.
-
-        Args:
-            n: Number of factors to sample.
-            device: Device for the output tensor.
+    def _sample_scales(self, n: int) -> Tensor:
+        """Draw ``n`` per-object ``(l, w, h)`` scale factors.
 
         Returns:
             ``[n, 3]`` tensor of scale factors.
         """
-        if self._isotropic_scale:
-            lo, hi = self.scale_range[0]
-            s = torch.empty(n, device=device).uniform_(lo, hi)
-            return s.unsqueeze(1).expand(n, 3)
-        cols = [
-            torch.empty(n, device=device).uniform_(lo, hi)
-            for lo, hi in self.scale_range
-        ]
-        return torch.stack(cols, dim=1)
-
-    def _scale_candidate(
-        self,
-        entry: ObjectEntry,
-        factors: Tensor,
-        fmt: BoundingBox3DFormat,
-    ) -> ObjectEntry:
-        """Return a copy of *entry* scaled about its bottom-centre.
-
-        Each box dimension is multiplied by the matching entry of *factors* and
-        the centre is shifted along the height axis so the bottom face stays
-        put; the object's points are scaled about the same bottom-centre so they
-        remain consistent with the scaled box. The database entry itself is
-        never mutated.
-
-        Args:
-            entry: Source object entry (box and optional points on CPU).
-            factors: ``[3]`` per-dimension scale factors.
-            fmt: Box format.
-
-        Returns:
-            A new :class:`ObjectEntry` with the scaled box and points.
-        """
-        box = entry.box
-        f = factors.to(box)
-        scaled_box = _scale_boxes_about_bottom(
-            box.unsqueeze(0), fmt, f.unsqueeze(0), self.height_axis
-        )[0]
-        new_points = entry.points
-        if new_points is not None:
-            new_points = _scale_points_about_bottom(
-                new_points, box, fmt, f.to(new_points), self.height_axis
-            )
-        return replace(entry, box=scaled_box, points=new_points)
+        lo, hi = torch.tensor(self.scale_range).unbind(1)
+        u = torch.rand(n, 1 if self._isotropic_scale else 3)
+        return lo + u * (hi - lo)
 
     def _place_candidate(
         self,
@@ -1068,16 +950,18 @@ class CopyPaste3D(Transform):
                 continue
 
             perm = torch.randperm(len(db)).tolist()
-            candidates = [db[i] for i in perm[:n_paste]]
+            candidates = [
+                replace(
+                    db[i], box=box3d_convert(db[i].box, db[i].format, fmt), format=fmt
+                )
+                for i in perm[:n_paste]
+            ]
 
             if self._scale:
-                # Scale each candidate about its bottom-centre before placement
-                # so the overlap check sees the box at its actual pasted size.
-                # Factors are sampled on CPU to match the database entries.
-                factors = self._sample_scales(len(candidates), torch.device("cpu"))
+                factors = self._sample_scales(len(candidates))
                 candidates = [
-                    self._scale_candidate(c, factors[i], fmt)
-                    for i, c in enumerate(candidates)
+                    _scale_object(c, f, self.height_axis)
+                    for c, f in zip(candidates, factors)
                 ]
 
             if self._jitter:

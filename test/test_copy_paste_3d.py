@@ -1,13 +1,21 @@
 """Tests for CopyPaste3D transform."""
 
+import functools
 import math
-from typing import Any
+import pickle
+from typing import Any, Protocol
 
 import pytest
 import torch
-from common_utils import make_bounding_boxes_3d
+from common_utils import ALL_BOX_FORMATS, make_bounding_boxes_3d
+from torch.utils._pytree import tree_flatten
 
-from vision3d.ops import box3d_overlap, points_in_boxes_3d
+from vision3d.ops import (
+    box3d_convert,
+    box3d_overlap,
+    extract_box3d_params,
+    points_in_boxes_3d,
+)
 from vision3d.tensors import (
     BoundingBox3DFormat,
     BoundingBoxes3D,
@@ -20,13 +28,6 @@ from vision3d.transforms import CopyPaste3D
 
 CAR = 0
 PED = 1
-
-ALL_FORMATS = [
-    BoundingBox3DFormat.XYZLWHY,
-    BoundingBox3DFormat.XYZLWH,
-    BoundingBox3DFormat.XYZXYZ,
-    BoundingBox3DFormat.XYZLWHYPR,
-]
 
 # Distributional assertions allow this many standard errors of slack (~2e-9
 # false-failure rate).
@@ -57,13 +58,20 @@ def _sample_std_stderr(std: float, n: int) -> float:
     return std / math.sqrt(2 * n)
 
 
+_Batch = tuple[tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]
+
+
+class _MakeBatch(Protocol):
+    def __call__(self, *, batch_size: int = ..., num_boxes: int = ...) -> _Batch: ...
+
+
 def _make_lidar_batch(
     batch_size: int = 2,
     num_points_per_box: int = 20,
     num_boxes: int = 3,
     labels: list[int] | None = None,
     format: BoundingBox3DFormat = BoundingBox3DFormat.XYZLWHY,
-) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]:
+) -> _Batch:
     if labels is None:
         labels = [CAR] * num_boxes
     assert len(labels) == num_boxes
@@ -104,7 +112,7 @@ def _make_fusion_batch(
     img_w: int = 640,
     labels: list[int] | None = None,
     image_fill: float = 0.5,
-) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]:
+) -> _Batch:
     if labels is None:
         labels = [CAR] * num_boxes
     assert len(labels) == num_boxes
@@ -170,7 +178,7 @@ def _make_camera_batch(
     img_w: int = 640,
     labels: list[int] | None = None,
     image_fill: float = 0.5,
-) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]:
+) -> _Batch:
     """Camera-only batch — images, extrinsics, intrinsics, boxes, labels. No point cloud.
 
     Returns:
@@ -223,13 +231,11 @@ def _make_camera_batch(
 
 
 def _populate_and_paste(
-    cp: CopyPaste3D,
-    make_fn: Any,
-    **paste_kwargs: Any,
+    cp: CopyPaste3D, make_fn: _MakeBatch
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     batch1 = make_fn(batch_size=2, num_boxes=5)
     cp(*batch1)
-    batch2 = make_fn(batch_size=1, num_boxes=1, **paste_kwargs)
+    batch2 = make_fn(batch_size=1, num_boxes=1)
     out_inputs, out_targets = cp(*batch2)
     return out_inputs[0], out_targets[0]
 
@@ -265,10 +271,17 @@ class TestDatabase:
         assert len(cp._database[CAR]) > 0
         assert len(cp._database[PED]) > 0
 
+    def test_pickle_round_trip(self) -> None:
+        cp = CopyPaste3D(target_counts={CAR: 10, PED: 10}, max_database_size=5)
+        cp(*_make_lidar_batch(batch_size=2, num_boxes=3))
+        restored = pickle.loads(pickle.dumps(cp))
+        assert len(restored._database[CAR]) == len(cp._database[CAR])
+        assert restored._database[PED].maxlen == 5
+
 
 # Core paste correctness
 class TestPasteCorrectness:
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_paste_increases_box_count(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         cp(*_make_lidar_batch(batch_size=2, num_boxes=3, format=fmt))
@@ -276,14 +289,14 @@ class TestPasteCorrectness:
         # >= 1 because all candidates may collide (especially axis-aligned)
         assert out_targets[0]["boxes"].shape[0] >= 1
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_preserves_format(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         cp(*_make_lidar_batch(batch_size=2, num_boxes=3, format=fmt))
         _, out_targets = cp(*_make_lidar_batch(batch_size=1, num_boxes=1, format=fmt))
         assert out_targets[0]["boxes"].format == fmt
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_pasted_boxes_dont_overlap_existing(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         n_original = 2
@@ -302,14 +315,14 @@ class TestPasteCorrectness:
             overlap[:, n_original:].fill_diagonal_(False)
             assert not overlap.any()
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_labels_count_matches_boxes(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         cp(*_make_lidar_batch(batch_size=2, num_boxes=3, format=fmt))
         _, out_targets = cp(*_make_lidar_batch(batch_size=1, num_boxes=1, format=fmt))
         assert out_targets[0]["labels"].shape[0] == out_targets[0]["boxes"].shape[0]
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_pasted_labels_are_correct_class_ids(
         self, fmt: BoundingBox3DFormat
     ) -> None:
@@ -320,7 +333,7 @@ class TestPasteCorrectness:
         if pasted_labels.shape[0] > 0:
             assert (pasted_labels == CAR).all()
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_concatenation_order_boxes(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         cp(*_make_lidar_batch(batch_size=2, num_boxes=3, format=fmt))
@@ -332,7 +345,7 @@ class TestPasteCorrectness:
         if out_boxes.shape[0] > 2:
             assert torch.allclose(out_boxes[:2], original_boxes)
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_concatenation_order_labels(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         cp(*_make_lidar_batch(batch_size=2, num_boxes=3, format=fmt))
@@ -343,7 +356,7 @@ class TestPasteCorrectness:
             out_targets[0]["labels"][: len(original_labels)], original_labels
         )
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_scene_points_removed(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         cp(*_make_lidar_batch(batch_size=2, num_boxes=3, format=fmt))
@@ -361,25 +374,117 @@ class TestPasteCorrectness:
                 or original_in_paste_region == 0
             )
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_preserves_point_cloud_type(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         inp, _ = _populate_and_paste(
-            cp, lambda **kw: _make_lidar_batch(format=fmt, **kw)
+            cp, functools.partial(_make_lidar_batch, format=fmt)
         )
         assert isinstance(inp["points"], PointCloud3D)
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_preserves_bounding_boxes_type(self, fmt: BoundingBox3DFormat) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         _, tgt = _populate_and_paste(
-            cp, lambda **kw: _make_lidar_batch(format=fmt, **kw)
+            cp, functools.partial(_make_lidar_batch, format=fmt)
         )
         assert isinstance(tgt["boxes"], BoundingBoxes3D)
         assert tgt["boxes"].format == fmt
 
 
+# Mixed box formats
+def _empty_scene(fmt: BoundingBox3DFormat) -> _Batch:
+    inputs = ({"points": PointCloud3D(torch.rand(10, 3))},)
+    targets = (
+        {
+            "boxes": make_bounding_boxes_3d(format=fmt, num_boxes=0),
+            "labels": torch.zeros(0, dtype=torch.long),
+        },
+    )
+    return inputs, targets
+
+
+class TestMixedFormats:
+    def test_converts_stored_objects_to_sample_format(self) -> None:
+        xyzxyz, xyzlwh = BoundingBox3DFormat.XYZXYZ, BoundingBox3DFormat.XYZLWH
+        inputs, targets = _make_lidar_batch(format=xyzlwh)
+        source = torch.cat([t["boxes"].as_subclass(torch.Tensor) for t in targets])
+        for t in targets:
+            raw = t["boxes"].as_subclass(torch.Tensor)
+            t["boxes"] = BoundingBoxes3D(
+                box3d_convert(raw, xyzlwh, xyzxyz), format=xyzxyz
+            )
+        cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
+        cp(inputs, targets)
+        _, out_targets = cp(*_empty_scene(xyzlwh))
+        pasted = out_targets[0]["boxes"].as_subclass(torch.Tensor)
+        assert pasted.shape[0] > 0
+        for box in pasted:
+            assert torch.isclose(box, source).all(dim=1).any()
+
+    def test_widens_stored_objects_to_sample_format(self) -> None:
+        cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
+        cp(*_make_lidar_batch(format=BoundingBox3DFormat.XYZLWHY))
+        _, out_targets = cp(*_empty_scene(BoundingBox3DFormat.XYZLWHQ))
+        pasted = out_targets[0]["boxes"]
+        assert pasted.format is BoundingBox3DFormat.XYZLWHQ
+        assert pasted.shape[0] > 0
+
+    def test_unsupported_conversion_raises(self) -> None:
+        cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
+        cp(*_make_lidar_batch(format=BoundingBox3DFormat.XYZLWHYPR))
+        with pytest.raises(NotImplementedError, match="XYZLWHYPR to XYZLWHY"):
+            cp(*_empty_scene(BoundingBox3DFormat.XYZLWHY))
+
+
 # Probability
+class TestLabelsGetter:
+    def test_other_plain_tensors_pass_through(self) -> None:
+        inputs, targets = _make_lidar_batch(batch_size=2)
+        for inp in inputs:
+            inp["timestamp"] = torch.tensor(1.0)
+        cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
+        out_inputs, out_targets = cp(inputs, targets)
+        for inp, out_inp, out_tgt in zip(inputs, out_inputs, out_targets):
+            assert out_inp["timestamp"] is inp["timestamp"]
+            assert out_tgt["labels"].shape[0] == out_tgt["boxes"].shape[0]
+
+    def test_default_getter_falls_back_to_label_like_key(self) -> None:
+        inputs, targets = _make_lidar_batch(batch_size=2)
+        for tgt in targets:
+            tgt["gt_labels"] = tgt.pop("labels")
+        cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
+        _, out_targets = cp(inputs, targets)
+        assert len(cp._database[CAR]) > 0
+        for tgt in out_targets:
+            assert tgt["gt_labels"].shape[0] == tgt["boxes"].shape[0]
+
+    def test_default_getter_raises_without_labels(self) -> None:
+        inputs, targets = _make_lidar_batch(batch_size=2)
+        for tgt in targets:
+            del tgt["labels"]
+        cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
+        with pytest.raises(ValueError, match="could not find a label-like key"):
+            cp(inputs, targets)
+
+    def test_callable_getter(self) -> None:
+        cp = CopyPaste3D(
+            target_counts={CAR: 10},
+            min_points=1,
+            labels_getter=lambda batch: tuple(tgt["labels"] for tgt in batch[1]),
+        )
+        cp(*_make_lidar_batch(batch_size=2))
+        assert len(cp._database[CAR]) > 0
+
+    def test_none_getter_without_labels(self) -> None:
+        inputs, targets = _make_lidar_batch(batch_size=2)
+        for tgt in targets:
+            del tgt["labels"]
+        cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1, labels_getter=None)
+        _, out_targets = cp(inputs, targets)
+        assert all("labels" not in tgt for tgt in out_targets)
+
+
 class TestProbability:
     def test_p_zero_no_paste(self) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, p=0.0)
@@ -460,6 +565,19 @@ class TestCameraExtract:
         assert entry.camera_crops is not None
         assert len(entry.camera_crops) == 3
 
+    def test_database_does_not_pin_source_tensors(self) -> None:
+        inputs, targets = _make_fusion_batch(batch_size=1, num_boxes=1)
+        cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
+        cp(inputs, targets)
+        entry = cp._database[CAR][0]
+        assert entry.camera_crops is not None
+        crop_data = entry.camera_crops[0]
+        assert crop_data is not None
+        crop = crop_data.crop
+        assert crop.untyped_storage().nbytes() == crop.numel() * crop.element_size()
+        box = entry.box
+        assert box.untyped_storage().nbytes() == box.numel() * box.element_size()
+
 
 # Camera paste
 class TestCameraPaste:
@@ -538,6 +656,18 @@ class TestCrossModal:
         assert "images" not in out_inputs[0]
         assert out_targets[0]["boxes"].shape[0] >= 1
 
+    @pytest.mark.parametrize(
+        "make_fn", [_make_lidar_batch, _make_camera_batch, _make_fusion_batch]
+    )
+    def test_box_free_batch_passes_through(self, make_fn: _MakeBatch) -> None:
+        cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
+        cp(*make_fn())
+        inputs, _ = make_fn()
+        flat_inputs, in_spec = tree_flatten(inputs)
+        flat_outputs, out_spec = tree_flatten(cp(inputs))
+        assert out_spec == in_spec
+        assert all(o is i for o, i in zip(flat_outputs, flat_inputs, strict=True))
+
 
 # Position jitter
 class TestOffset:
@@ -560,7 +690,7 @@ class TestOffset:
         assert cp._jitter is True
         assert cp.offset_range == ((-1.0, 2.0), (0.0, 0.0), (-0.5, 0.5))
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_constant_offset_shifts_pasted_box_xyz(
         self, fmt: BoundingBox3DFormat
     ) -> None:
@@ -571,6 +701,7 @@ class TestOffset:
             min_points=1,
             offset_range=((ox, ox), (oy, oy), (oz, oz)),
         )
+        torch.manual_seed(0)
         cp(*_make_lidar_batch(batch_size=3, num_boxes=3, format=fmt))
         n_original = 1
         _, out_targets = cp(
@@ -579,8 +710,7 @@ class TestOffset:
 
         out_boxes = out_targets[0]["boxes"].as_subclass(torch.Tensor)
         pasted = out_boxes[n_original:]
-        if pasted.shape[0] == 0:
-            pytest.skip("no objects pasted")
+        assert pasted.shape[0] > 0, "expected objects to be pasted"
 
         # Each pasted centre must equal some unmodified source centre, either
         # shifted by the per-axis offset or (when every jittered pose collided)
@@ -603,7 +733,7 @@ class TestOffset:
             fallback = matches_source(bx, by, bz)
             assert shifted or fallback
 
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
     def test_pasted_points_follow_jittered_box(self, fmt: BoundingBox3DFormat) -> None:
         # Stored object points are inside their source box; a rigid translation
         # of box and points together keeps them inside the jittered box.
@@ -612,6 +742,7 @@ class TestOffset:
             min_points=1,
             offset_range=((3.0, 3.0), (-4.0, -4.0), (7.0, 7.0)),
         )
+        torch.manual_seed(0)
         cp(*_make_lidar_batch(batch_size=3, num_boxes=3, format=fmt))
         n_original = 1
         out_inputs, out_targets = cp(
@@ -620,8 +751,7 @@ class TestOffset:
 
         out_boxes = out_targets[0]["boxes"].as_subclass(torch.Tensor)
         pasted = BoundingBoxes3D(out_boxes[n_original:], format=fmt)
-        if pasted.shape[0] == 0:
-            pytest.skip("no objects pasted")
+        assert pasted.shape[0] > 0, "expected objects to be pasted"
 
         points = out_inputs[0]["points"]
         inside = points_in_boxes_3d(points, pasted, fmt)
@@ -640,7 +770,7 @@ class TestOffset:
         assert s[:, 0].min().item() >= -2.0
         assert s[:, 0].max().item() <= 2.0
         # Degenerate axis stays exactly zero.
-        assert torch.all(s[:, 1] == 0.0)
+        assert torch.all(s[:, 1] == 0)
         assert s[:, 2].min().item() >= -0.5
         assert s[:, 2].max().item() <= 1.5
 
@@ -785,8 +915,7 @@ class TestOffset:
         )
 
         out_boxes = out_targets[0]["boxes"].as_subclass(torch.Tensor)
-        if out_boxes.shape[0] <= n_original:
-            pytest.skip("no objects pasted")
+        assert out_boxes.shape[0] > n_original, "expected objects to be pasted"
 
         # Camera reprojection of the jittered box succeeded: crop pixels (0.9)
         # appear over the original fill (0.1), confirming the re-bound box gave
@@ -829,176 +958,80 @@ class TestDeterminism:
         assert run_with_seed(42) == run_with_seed(42)
 
 
-def _box_size(box: torch.Tensor, fmt: BoundingBox3DFormat) -> torch.Tensor:
-    # Axis-aligned extents (dx, dy, dz) of a single box tensor.
-    if fmt is BoundingBox3DFormat.XYZXYZ:
-        return box[3:6] - box[:3]
-    return box[3:6]
-
-
-def _bottom_z(box: torch.Tensor, fmt: BoundingBox3DFormat) -> float:
-    # Lowest Z of a single box (valid for axis-aligned / yaw-only formats).
-    if fmt is BoundingBox3DFormat.XYZXYZ:
-        return box[2].item()
-    return (box[2] - box[5] / 2).item()
-
-
 # Object scaling
+def _single_object(fmt: BoundingBox3DFormat) -> _Batch:
+    # One CAR box with all of its points strictly inside, in any format.
+    boxes = make_bounding_boxes_3d(format=fmt, num_boxes=1)
+    c, h, r = extract_box3d_params(boxes.as_subclass(torch.Tensor), fmt)
+    local = (torch.rand(20, 3) * 2 - 1) * h * 0.9
+    inputs = ({"points": PointCloud3D(c + local @ r[0].T)},)
+    targets = ({"boxes": boxes, "labels": torch.tensor([CAR])},)
+    return inputs, targets
+
+
 class TestScaling:
-    """Random scaling of pasted objects about the bottom-centre."""
-
-    def test_default_disables_scaling(self) -> None:
-        cp = CopyPaste3D(target_counts={CAR: 10})
-        assert cp._scale is False
-
-    def test_scale_range_enables_scaling(self) -> None:
-        cp = CopyPaste3D(target_counts={CAR: 10}, scale_range=(0.9, 1.1))
-        assert cp._scale is True
-        assert cp._isotropic_scale is True
-
-    def test_per_dim_scale_range_is_anisotropic(self) -> None:
-        cp = CopyPaste3D(
-            target_counts={CAR: 10},
-            scale_range=((0.9, 1.1), (0.8, 1.2), (1.0, 1.0)),
-        )
-        assert cp._scale is True
-        assert cp._isotropic_scale is False
-        assert cp.scale_range == ((0.9, 1.1), (0.8, 1.2), (1.0, 1.0))
-
-    def test_isotropic_sampling_shares_factor_across_dims(self) -> None:
+    def test_single_range_draws_one_factor_per_object(self) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, scale_range=(0.5, 1.5))
         torch.manual_seed(0)
-        s = cp._sample_scales(_N_SAMPLES, torch.device("cpu"))
+        s = cp._sample_scales(_N_SAMPLES)
         assert s.shape == (_N_SAMPLES, 3)
-        assert s.min().item() >= 0.5
-        assert s.max().item() <= 1.5
-        # A single shared factor per object: all three dims are identical.
-        assert torch.equal(s[:, 0], s[:, 1])
-        assert torch.equal(s[:, 0], s[:, 2])
+        assert s.min() >= 0.5
+        assert s.max() <= 1.5
+        assert (s == s[:, :1]).all()
 
-    def test_anisotropic_sampling_per_dim_bounds(self) -> None:
-        cp = CopyPaste3D(
-            target_counts={CAR: 10},
-            scale_range=((0.5, 0.6), (0.9, 1.0), (1.4, 1.5)),
-        )
+    def test_per_dim_ranges_draw_independently(self) -> None:
+        ranges = ((0.5, 0.6), (0.9, 1.0), (1.4, 1.5))
+        cp = CopyPaste3D(target_counts={CAR: 10}, scale_range=ranges)
         torch.manual_seed(0)
-        s = cp._sample_scales(_N_SAMPLES, torch.device("cpu"))
-        assert s.shape == (_N_SAMPLES, 3)
-        for dim, (lo, hi) in enumerate([(0.5, 0.6), (0.9, 1.0), (1.4, 1.5)]):
-            assert s[:, dim].min().item() >= lo
-            assert s[:, dim].max().item() <= hi
-        # Independent per-dim draws: the columns are not equal.
-        assert not torch.equal(s[:, 0], s[:, 1])
+        s = cp._sample_scales(_N_SAMPLES)
+        lo, hi = torch.tensor(ranges).T
+        assert ((s >= lo) & (s <= hi)).all()
 
-    @pytest.mark.parametrize(
-        "fmt",
-        [
-            BoundingBox3DFormat.XYZLWHY,
-            BoundingBox3DFormat.XYZLWH,
-            BoundingBox3DFormat.XYZXYZ,
-        ],
-    )
-    def test_bottom_stays_fixed_under_scaling(self, fmt: BoundingBox3DFormat) -> None:
-        # For Z-up axis-aligned / yaw-only boxes the height axis is world Z, so
-        # the object's ground contact must not move when it is scaled.
-        factor = 1.7
-        cp = CopyPaste3D(
-            target_counts={CAR: 10}, min_points=1, scale_range=(factor, factor)
-        )
-        cp(*_make_lidar_batch(batch_size=3, num_boxes=3, format=fmt))
-        _, out_targets = cp(*_make_lidar_batch(batch_size=1, num_boxes=1, format=fmt))
-
-        out_boxes = out_targets[0]["boxes"].as_subclass(torch.Tensor)
-        pasted = out_boxes[1:]
-        if pasted.shape[0] == 0:
-            pytest.skip("no objects pasted")
-
-        src_bottoms = [_bottom_z(e.box, fmt) for e in cp._database[CAR]]
-        for box in pasted:
-            bottom = _bottom_z(box, fmt)
-            assert any(abs(bottom - sb) < _ATOL for sb in src_bottoms)
-
-    def test_custom_height_axis_anchors_along_that_axis(self) -> None:
-        # With height_axis=0 the bottom-centre anchor is the min-X face, so the
-        # min-X corner of each scaled box must match a source box's min-X.
-        fmt = BoundingBox3DFormat.XYZLWH
-        factor = 2.0
-        cp = CopyPaste3D(
-            target_counts={CAR: 10},
-            min_points=1,
-            scale_range=(factor, factor),
-            height_axis=0,
-        )
-        cp(*_make_lidar_batch(batch_size=3, num_boxes=3, format=fmt))
-        _, out_targets = cp(*_make_lidar_batch(batch_size=1, num_boxes=1, format=fmt))
-
-        out_boxes = out_targets[0]["boxes"].as_subclass(torch.Tensor)
-        pasted = out_boxes[1:]
-        if pasted.shape[0] == 0:
-            pytest.skip("no objects pasted")
-
-        # min-X face = cx - l/2, held fixed along the chosen height axis.
-        src_min_x = [(e.box[0] - e.box[3] / 2).item() for e in cp._database[CAR]]
-        for box in pasted:
-            min_x = (box[0] - box[3] / 2).item()
-            assert any(abs(min_x - sx) < _ATOL for sx in src_min_x)
-
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
-    def test_anisotropic_scale_multiplies_each_dim(
-        self, fmt: BoundingBox3DFormat
+    @pytest.mark.parametrize("height_axis", [0, 1, 2])
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
+    def test_scales_box_and_points_about_bottom(
+        self, fmt: BoundingBox3DFormat, height_axis: int
     ) -> None:
-        # Distinct constant factor per dimension so a swapped axis is caught.
-        factors = torch.tensor([1.5, 2.0, 0.5], device="cpu")
+        f = torch.tensor([1.5, 2.0, 0.5], device="cpu")
         cp = CopyPaste3D(
-            target_counts={CAR: 10},
+            target_counts={CAR: 1},
             min_points=1,
-            scale_range=((1.5, 1.5), (2.0, 2.0), (0.5, 0.5)),
+            scale_range=[(v, v) for v in f.tolist()],
+            height_axis=height_axis,
         )
-        cp(*_make_lidar_batch(batch_size=3, num_boxes=3, format=fmt))
-        _, out_targets = cp(*_make_lidar_batch(batch_size=1, num_boxes=1, format=fmt))
+        cp(*_single_object(fmt))
+        (src,) = cp._database[CAR]
+        assert src.points is not None
+        src_box, src_points = src.box.clone(), src.points.clone()
+        out_inputs, out_targets = cp(*_empty_scene(fmt))
 
-        out_boxes = out_targets[0]["boxes"].as_subclass(torch.Tensor)
-        pasted = out_boxes[1:]
-        if pasted.shape[0] == 0:
-            pytest.skip("no objects pasted")
-
-        src_sizes = [_box_size(e.box, fmt) for e in cp._database[CAR]]
-        for box in pasted:
-            size = _box_size(box, fmt).cpu()
-            assert any(torch.allclose(size, s * factors, atol=_ATOL) for s in src_sizes)
-
-    @pytest.mark.parametrize("fmt", ALL_FORMATS)
-    def test_anisotropic_points_stay_inside_scaled_box(
-        self, fmt: BoundingBox3DFormat
-    ) -> None:
-        # Per-dim scaling of a (possibly rotated) box must scale its points in
-        # the box's own frame so they remain enclosed.
-        cp = CopyPaste3D(
-            target_counts={CAR: 10},
-            min_points=1,
-            scale_range=((1.6, 1.6), (1.3, 1.3), (0.7, 0.7)),
+        c0, h0, r0 = extract_box3d_params(src_box.unsqueeze(0), fmt)
+        pasted = out_targets[0]["boxes"].as_subclass(torch.Tensor).cpu()
+        c1, h1, r1 = extract_box3d_params(pasted, fmt)
+        torch.testing.assert_close(h1, h0 * f)
+        torch.testing.assert_close(r1, r0)
+        # The centre of the bottom face stays put.
+        up = r0[:, :, height_axis]
+        torch.testing.assert_close(
+            c1 - h1[:, height_axis] * up, c0 - h0[:, height_axis] * up
         )
-        cp(*_make_lidar_batch(batch_size=3, num_boxes=3, format=fmt))
-        out_inputs, out_targets = cp(
-            *_make_lidar_batch(batch_size=1, num_boxes=1, format=fmt)
+        # Points are scaled per dimension in the box's own frame.
+        new_points = out_inputs[0]["points"][-src_points.shape[0] :].cpu()
+        torch.testing.assert_close(
+            (new_points[:, :3] - c1) @ r1[0], (src_points[:, :3] - c0) @ r0[0] * f
         )
+        # The database keeps the unscaled object.
+        assert torch.equal(src.box, src_box)
+        assert torch.equal(src.points, src_points)
 
-        out_boxes = out_targets[0]["boxes"].as_subclass(torch.Tensor)
-        pasted = BoundingBoxes3D(out_boxes[1:], format=fmt)
-        if pasted.shape[0] == 0:
-            pytest.skip("no objects pasted")
-
-        points = out_inputs[0]["points"]
-        inside = points_in_boxes_3d(points, pasted, fmt)
-        assert (inside.sum(dim=0) >= 1).all()
-
-    def test_does_not_mutate_database_entries_when_scaling(self) -> None:
-        cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1, scale_range=(2.0, 2.0))
-        cp(*_make_lidar_batch(batch_size=2, num_boxes=3))
-        before = [e.box.clone() for e in cp._database[CAR]]
-        cp(*_make_lidar_batch(batch_size=1, num_boxes=1))
-        for entry, box in zip(cp._database[CAR], before):
-            assert torch.equal(entry.box, box)
+    def test_scales_camera_only_objects(self) -> None:
+        cp = CopyPaste3D(target_counts={CAR: 1}, scale_range=(2.0, 2.0))
+        torch.manual_seed(0)
+        cp(*_make_camera_batch(batch_size=1, num_boxes=1))
+        (src,) = cp._database[CAR]
+        _, out_targets = cp(*_empty_scene(src.format))
+        pasted = out_targets[0]["boxes"].as_subclass(torch.Tensor).cpu()
+        torch.testing.assert_close(pasted[0, 3:6], src.box[3:6] * 2)
 
 
 # Validation

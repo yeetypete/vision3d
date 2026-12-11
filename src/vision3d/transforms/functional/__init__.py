@@ -1,5 +1,6 @@
 """Functional form of the 3D transforms in :mod:`vision3d.transforms`."""
 
+from . import _misc  # noqa: F401  # registers kernels on torchvision functionals
 from ._camera import (
     center_crop_camera_intrinsics,
     crop_camera_intrinsics,
@@ -10,6 +11,14 @@ from ._camera import (
     resized_crop_camera_intrinsics,
     vertical_flip_camera_extrinsics,
     vertical_flip_camera_intrinsics,
+)
+from ._dropout import (
+    crop_sector_points,
+    crop_sector_points_point_cloud,
+    drop_cameras,
+    drop_cameras_camera_images,
+    drop_points,
+    drop_points_point_cloud,
 )
 from ._geometry import (
     flip_3d,
@@ -32,6 +41,8 @@ from ._geometry import (
     vertical_flip_bounding_boxes_3d,
     vertical_flip_point_cloud_3d,
 )
+from ._grid import resample_grid, resample_grid_mask_3d
+from ._meta import convert_bounding_box_3d_format
 from ._point_cloud import (
     jitter_points,
     jitter_points_point_cloud,
@@ -41,12 +52,17 @@ from ._point_cloud import (
     shuffle_points_point_cloud,
 )
 from ._registry import register_kernel
-from ._sweeps import accumulate_sweeps
 
 __all__ = [
-    "accumulate_sweeps",
     "center_crop_camera_intrinsics",
+    "convert_bounding_box_3d_format",
     "crop_camera_intrinsics",
+    "crop_sector_points",
+    "crop_sector_points_point_cloud",
+    "drop_cameras",
+    "drop_cameras_camera_images",
+    "drop_points",
+    "drop_points_point_cloud",
     "flip_3d",
     "flip_3d_bounding_boxes",
     "flip_3d_point_cloud",
@@ -58,6 +74,8 @@ __all__ = [
     "jitter_points_point_cloud",
     "pad_camera_intrinsics",
     "register_kernel",
+    "resample_grid",
+    "resample_grid_mask_3d",
     "resize_camera_intrinsics",
     "resized_crop_camera_intrinsics",
     "rotate_3d",

@@ -8,6 +8,14 @@ from torchvision.transforms.v2 import functional as _F
 from torchvision.transforms.v2.functional import register_kernel as _register_kernel
 from torchvision.tv_tensors import TVTensor
 
+from vision3d.ops._rotation import (
+    _euler_to_quaternion,
+    _quaternion_canonical,
+    _quaternion_multiply,
+    _quaternion_to_euler,
+    _rotation_matrix_to_quaternion,
+    _wrap_angle,
+)
 from vision3d.tensors import (
     BoundingBox3DFormat,
     BoundingBoxes3D,
@@ -16,27 +24,16 @@ from vision3d.tensors import (
     wrap,
 )
 
-from ._registry import register_kernel
+from ._registry import _get_kernel, register_kernel
 
 # Axis indices for flip
 AXIS_INDEX = {"x": 0, "y": 1, "z": 2}
-
-# Which rotation angles to negate for each flip axis.
-# Convention: yaw=around Z (idx 6), pitch=around Y (idx 7), roll=around X
-# (idx 8). A flip negates angles that rotate around axes *other* than the
-# flip axis.
-_FLIP_NEGATE_YPR: dict[str, list[int]] = {
-    "x": [6, 7],  # negate yaw (Z) and pitch (Y)
-    "y": [6, 8],  # negate yaw (Z) and roll (X)
-    "z": [7, 8],  # negate pitch (Y) and roll (X)
-}
 
 
 def flip_3d(inpt: Tensor, *, axis: str) -> Tensor:
     """Flip a tensor along a 3D spatial axis.
 
-    This is the dispatcher entry point. Type-specific kernels are registered
-    below.
+    Dispatcher entry point. Type-specific kernels are registered below.
 
     Args:
         inpt: Input tensor.
@@ -44,8 +41,14 @@ def flip_3d(inpt: Tensor, *, axis: str) -> Tensor:
 
     Returns:
         Flipped tensor.
-    """
-    return inpt
+
+    Raises:
+        TypeError: If ``inpt`` is not an instance of
+            :class:`~vision3d.tensors.PointCloud3D` or
+            :class:`~vision3d.tensors.BoundingBoxes3D`.
+    """  # noqa: DOC502
+    kernel = _get_kernel(flip_3d, type(inpt))
+    return kernel(inpt, axis=axis)
 
 
 def flip_3d_point_cloud(points: Tensor, *, axis: str) -> Tensor:
@@ -68,6 +71,16 @@ def flip_3d_point_cloud(points: Tensor, *, axis: str) -> Tensor:
 @register_kernel(flip_3d, PointCloud3D)
 def _flip_3d_point_cloud_kernel(points: Tensor, *, axis: str) -> Tensor:
     return flip_3d_point_cloud(points, axis=axis)
+
+
+def _flip_yaw(yaw: Tensor, axis: str) -> Tensor:
+    """Return the yaw of a box heading mirrored along ``axis``."""
+    if axis == "x":
+        # Heading (cos, sin) mirrors to (-cos, sin), which is pi - yaw.
+        return _wrap_angle(math.pi - yaw)
+    if axis == "y":
+        return _wrap_angle(-yaw)
+    return yaw
 
 
 def flip_3d_bounding_boxes(
@@ -95,14 +108,30 @@ def flip_3d_bounding_boxes(
         BoundingBox3DFormat.XYZLWH,
         BoundingBox3DFormat.XYZLWHY,
         BoundingBox3DFormat.XYZLWHYPR,
+        BoundingBox3DFormat.XYZLWHQ,
     ):
+        # A flipped box must also face the mirrored direction. Apply the
+        # following rotations to mirror its heading (local x axis):
+        #
+        #   axis  yaw       pitch   roll   quaternion
+        #   x     pi - yaw  pitch   -roll  (z, -y, -x, w)
+        #   y     -yaw      pitch   -roll  (w, -x, y, -z)
+        #   z     yaw       -pitch  -roll  (w, -x, -y, z)
         boxes[:, idx].neg_()
-        if format is BoundingBox3DFormat.XYZLWHY:
-            if axis in ("x", "y"):
-                boxes[:, 6].neg_()
-        elif format is BoundingBox3DFormat.XYZLWHYPR:
-            for angle_idx in _FLIP_NEGATE_YPR[axis]:
-                boxes[:, angle_idx].neg_()
+        if format in (BoundingBox3DFormat.XYZLWHY, BoundingBox3DFormat.XYZLWHYPR):
+            boxes[:, 6] = _flip_yaw(boxes[:, 6], axis)
+        if format is BoundingBox3DFormat.XYZLWHYPR:
+            if axis == "z":
+                boxes[:, 7].neg_()
+            boxes[:, 8] = _wrap_angle(-boxes[:, 8])
+        elif format is BoundingBox3DFormat.XYZLWHQ:
+            w, x, y, z = boxes[:, 6:10].unbind(-1)
+            if axis == "x":
+                boxes[:, 6:10] = torch.stack([z, -y, -x, w], -1)
+            elif axis == "y":
+                boxes[:, 6:10] = torch.stack([w, -x, y, -z], -1)
+            else:
+                boxes[:, 6:10] = torch.stack([w, -x, -y, z], -1)
 
     return boxes.reshape(shape)
 
@@ -202,8 +231,15 @@ def translate_3d(inpt: Tensor, *, offset: Tensor) -> Tensor:
 
     Returns:
         Translated tensor.
-    """
-    return inpt
+
+    Raises:
+        TypeError: If ``inpt`` is not an instance of
+            :class:`~vision3d.tensors.PointCloud3D`,
+            :class:`~vision3d.tensors.BoundingBoxes3D`, or
+            :class:`~vision3d.tensors.CameraExtrinsics`.
+    """  # noqa: DOC502
+    kernel = _get_kernel(translate_3d, type(inpt))
+    return kernel(inpt, offset=offset)
 
 
 def translate_3d_point_cloud(points: Tensor, *, offset: Tensor) -> Tensor:
@@ -217,7 +253,7 @@ def translate_3d_point_cloud(points: Tensor, *, offset: Tensor) -> Tensor:
         Translated point cloud with the same shape.
     """
     points = points.clone()
-    points[..., :3] += offset
+    points[..., :3] += offset.to(points)
     return points
 
 
@@ -240,12 +276,13 @@ def translate_3d_bounding_boxes(
         Translated bounding boxes with the same shape.
     """
     boxes = boxes.clone()
+    offset = offset.to(boxes)
 
     if format is BoundingBox3DFormat.XYZXYZ:
         boxes[..., :3] += offset
         boxes[..., 3:6] += offset
     else:
-        # XYZLWH, XYZLWHY, XYZLWHYPR: first 3 are center
+        # The center-size formats store the center first.
         boxes[..., :3] += offset
 
     return boxes
@@ -277,7 +314,7 @@ def translate_3d_camera_extrinsics(extrinsics: Tensor, *, offset: Tensor) -> Ten
     extrinsics = extrinsics.clone()
     # E' = E @ T_inv where T_inv translates by -offset
     # This is equivalent to: E'[:3, 3] -= E[:3, :3] @ offset
-    extrinsics[..., :3, 3] -= extrinsics[..., :3, :3] @ offset
+    extrinsics[..., :3, 3] -= extrinsics[..., :3, :3] @ offset.to(extrinsics)
     return extrinsics
 
 
@@ -324,8 +361,15 @@ def rotate_3d(inpt: Tensor, *, rotation_matrix: Tensor) -> Tensor:
 
     Returns:
         Rotated tensor.
-    """
-    return inpt
+
+    Raises:
+        TypeError: If ``inpt`` is not an instance of
+            :class:`~vision3d.tensors.PointCloud3D`,
+            :class:`~vision3d.tensors.BoundingBoxes3D`, or
+            :class:`~vision3d.tensors.CameraExtrinsics`.
+    """  # noqa: DOC502
+    kernel = _get_kernel(rotate_3d, type(inpt))
+    return kernel(inpt, rotation_matrix=rotation_matrix)
 
 
 def rotate_3d_point_cloud(points: Tensor, *, rotation_matrix: Tensor) -> Tensor:
@@ -339,7 +383,7 @@ def rotate_3d_point_cloud(points: Tensor, *, rotation_matrix: Tensor) -> Tensor:
         Rotated point cloud with the same shape.
     """
     points = points.clone()
-    points[..., :3] = points[..., :3] @ rotation_matrix.T
+    points[..., :3] = points[..., :3] @ rotation_matrix.to(points).T
     return points
 
 
@@ -356,7 +400,9 @@ def rotate_3d_bounding_boxes(
     Only rotated formats are supported:
 
     - ``XYZLWHY``: only Z-axis rotations (pure yaw).
-    - ``XYZLWHYPR``: arbitrary rotations.
+    - ``XYZLWHYPR``: arbitrary rotations, returned with pitch in
+      ``[-pi/2, pi/2]``.
+    - ``XYZLWHQ``: arbitrary rotations, returned as canonical quaternions.
 
     Axis-aligned formats (``XYZXYZ``, ``XYZLWH``) cannot represent rotation
     and will raise :class:`NotImplementedError`.
@@ -378,7 +424,9 @@ def rotate_3d_bounding_boxes(
         raise NotImplementedError(msg)
 
     boxes = boxes.clone()
-    boxes[..., :3] = boxes[..., :3] @ rotation_matrix.T
+    rotation = rotation_matrix.to(boxes)
+    boxes[..., :3] = boxes[..., :3] @ rotation.T
+    q_rot = _rotation_matrix_to_quaternion(rotation)
 
     if format is BoundingBox3DFormat.XYZLWHY:
         # Only pure Z-axis rotation is valid for yaw-only boxes
@@ -388,23 +436,14 @@ def rotate_3d_bounding_boxes(
         yaw_delta = math.atan2(
             rotation_matrix[1, 0].item(), rotation_matrix[0, 0].item()
         )
-        boxes[..., 6] += yaw_delta
+        boxes[..., 6] = _wrap_angle(boxes[..., 6] + yaw_delta)
     elif format is BoundingBox3DFormat.XYZLWHYPR:
-        yaw_delta = math.atan2(
-            rotation_matrix[1, 0].item(), rotation_matrix[0, 0].item()
+        q = _quaternion_multiply(q_rot, _euler_to_quaternion(boxes[..., 6:9]))
+        boxes[..., 6:9] = _quaternion_to_euler(q)
+    elif format is BoundingBox3DFormat.XYZLWHQ:
+        boxes[..., 6:10] = _quaternion_canonical(
+            _quaternion_multiply(q_rot, boxes[..., 6:10])
         )
-        pitch_delta = math.atan2(
-            -rotation_matrix[2, 0].item(),
-            math.sqrt(
-                rotation_matrix[2, 1].item() ** 2 + rotation_matrix[2, 2].item() ** 2
-            ),
-        )
-        roll_delta = math.atan2(
-            rotation_matrix[2, 1].item(), rotation_matrix[2, 2].item()
-        )
-        boxes[..., 6] += yaw_delta
-        boxes[..., 7] += pitch_delta
-        boxes[..., 8] += roll_delta
 
     return boxes
 
@@ -455,7 +494,7 @@ def rotate_3d_camera_extrinsics(
         Updated extrinsics with the same shape.
     """
     extrinsics = extrinsics.clone()
-    R_inv_4x4 = torch.eye(4, dtype=extrinsics.dtype)
+    R_inv_4x4 = torch.eye(4, dtype=extrinsics.dtype, device=extrinsics.device)
     R_inv_4x4[:3, :3] = rotation_matrix.T
     extrinsics = extrinsics @ R_inv_4x4
     return extrinsics
@@ -479,8 +518,15 @@ def scale_3d(inpt: Tensor, *, factor: float) -> Tensor:
 
     Returns:
         Scaled tensor.
-    """
-    return inpt
+
+    Raises:
+        TypeError: If ``inpt`` is not an instance of
+            :class:`~vision3d.tensors.PointCloud3D`,
+            :class:`~vision3d.tensors.BoundingBoxes3D`, or
+            :class:`~vision3d.tensors.CameraExtrinsics`.
+    """  # noqa: DOC502
+    kernel = _get_kernel(scale_3d, type(inpt))
+    return kernel(inpt, factor=factor)
 
 
 def scale_3d_point_cloud(points: Tensor, *, factor: float) -> Tensor:
