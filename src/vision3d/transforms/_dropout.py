@@ -15,12 +15,16 @@ class RandomCameraDrop(_RandomApplyTransform):
     """Zero-fill the images of a random subset of cameras with probability ``p``.
 
     Simulates dead or occluded cameras. Only
-    :class:`~vision3d.tensors.CameraImages` are modified. Intrinsics,
-    extrinsics, point clouds, boxes and labels pass through unchanged.
+    :class:`~vision3d.tensors.CameraImages` are modified. Other inputs pass
+    through unchanged.
 
     The number of cameras to drop is sampled once per sample. If the sample
     holds several :class:`~vision3d.tensors.CameraImages`, they must have
     the same number of cameras and the same cameras are dropped in each.
+
+    This transform must be applied after
+    :class:`~vision3d.transforms.CopyPaste3D`, which would paste object crops
+    back into a dropped camera.
 
     Args:
         num_cameras: Number of cameras to drop. Either an ``int`` for a
@@ -95,14 +99,18 @@ class RandomLidarSectorDrop(_RandomApplyTransform):
     around ``axis`` and centered on a random angle. With ``invert=True`` the
     window is dropped instead and the rest is kept.
 
-    Only :class:`~vision3d.tensors.PointCloud3D` is modified. Boxes, labels
-    and camera inputs pass through unchanged. Dropped points are removed, so the
-    output may be empty (``[0, C]``).
+    Only :class:`~vision3d.tensors.PointCloud3D` is modified. Other inputs
+    pass through unchanged. Dropped points are removed, so the output may be
+    empty (``[0, C]``).
 
-    The window has its apex at the origin of the point cloud's frame. Apply
-    it before :class:`~vision3d.transforms.RandomTranslate3D`, which moves
-    points away from that origin. The window is sampled once per sample and
-    shared by every point cloud in it.
+    The window has its apex at the origin of the point cloud's frame. The
+    window is sampled once per sample and shared by every point cloud in it.
+
+    This transform must be applied after
+    :class:`~vision3d.transforms.CopyPaste3D`, which would paste points back
+    into the dropped sector, and before
+    :class:`~vision3d.transforms.RandomTranslate3D`, which moves points away
+    from the window's apex.
 
     Args:
         fov_range: Angular width of the window in radians. Either a
@@ -187,17 +195,17 @@ class RandomModalityDrop(_RandomApplyTransform):
     The modalities are :class:`~vision3d.tensors.CameraImages` (all cameras
     are zero-filled, so the shape is unchanged) and
     :class:`~vision3d.tensors.PointCloud3D` (emptied to ``[0, C]``). Every
-    input of the dropped modality is dropped. Boxes, labels, camera
-    parameters and other inputs pass through unchanged, so the model must
-    detect objects from the remaining modality.
+    input of the dropped modality is dropped. Other inputs pass through
+    unchanged.
 
     At most one modality is dropped, and only if at least two are present,
     so a sample never loses all of its inputs. A modality counts as present
     if at least one of its inputs is non-empty. Single-modality samples pass
     through unchanged.
 
-    Apply it after :class:`~vision3d.transforms.CopyPaste3D`, which would
-    paste points back into a dropped point cloud, and near the end of the
+    This transform must be applied after
+    :class:`~vision3d.transforms.CopyPaste3D`, which would paste points back
+    into a dropped point cloud. It should be applied near the end of the
     pipeline.
 
     Args:

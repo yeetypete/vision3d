@@ -6,13 +6,14 @@ from typing import Any
 
 import pytest
 import torch
-from common_utils import check_transform, make_fusion_sample
+from common_utils import check_transform, make_fusion_sample, make_grid_mask_3d
 
 from vision3d.tensors import CameraImages, PointCloud3D
 from vision3d.transforms import (
     RandomCameraDrop,
     RandomLidarSectorDrop,
     RandomModalityDrop,
+    Transform,
 )
 from vision3d.transforms.functional import (
     crop_sector_points,
@@ -430,3 +431,20 @@ class TestRandomModalityDrop:
     def test_invalid_weights(self, weights: dict[type, float], match: str) -> None:
         with pytest.raises(ValueError, match=match):
             RandomModalityDrop(weights=weights)
+
+
+@pytest.mark.parametrize(
+    "transform",
+    [
+        RandomCameraDrop(num_cameras=2, p=1.0),
+        RandomLidarSectorDrop(p=1.0),
+        RandomModalityDrop(p=1.0),
+    ],
+    ids=lambda t: type(t).__name__,
+)
+def test_grid_passes_through(transform: Transform) -> None:
+    # A grid is a label, so dropping sensor inputs must leave it unchanged.
+    sample = make_fusion_sample()
+    sample["grid"] = make_grid_mask_3d()
+    out = transform(sample)
+    assert out["grid"] is sample["grid"]
