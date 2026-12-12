@@ -32,8 +32,9 @@ class ObjectMinPointsFilter(Transform):
     radar), counts are summed over all of them. Without any point cloud,
     every box is kept.
 
-    Apply it before :class:`~vision3d.transforms.RandomModalityDrop`, which
-    can empty the point cloud and would then drop every box.
+    This transform must be applied before
+    :class:`~vision3d.transforms.RandomModalityDrop`, which can empty the
+    point cloud and would then drop every box.
 
     Args:
         min_points: Minimum number of points a box must contain to be kept.
