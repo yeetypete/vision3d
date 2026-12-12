@@ -446,6 +446,17 @@ class TestPlainTensorsInImageFreeSamples:
         out = v3d_v2.ToDtype(torch.float32, scale=True)(sample)
         assert out["labels"] is sample["labels"]
 
+    def test_convert_image_dtype_refusal_names_to_dtype(self) -> None:
+        with pytest.raises(TypeError, match=r"ToDtype\(dtype, scale=True\)"):
+            v3d_v2.ConvertImageDtype(torch.uint8)(make_fusion_sample())
+
+    def test_to_dtype_scale_casts_only_images(self) -> None:
+        sample = make_fusion_sample()
+        out = v3d_v2.ToDtype(torch.uint8, scale=True)(sample)
+        assert out["images"].dtype == torch.uint8
+        for key in ("points", "boxes", "extrinsics", "intrinsics"):
+            assert out[key] is sample[key]
+
     @pytest.mark.parametrize("sample_name", sorted(_IMAGE_FREE_SAMPLES))
     def test_to_dtype_tensor_key_converts_all_plain_tensors(
         self, sample_name: str
