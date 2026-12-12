@@ -32,6 +32,11 @@ def resize_camera_intrinsics(
     through the updated intrinsics matches projection through the
     original intrinsics on the resized image.
 
+    .. note::
+        With tensor images, ``InterpolationMode.NEAREST`` misaligns the
+        image content with the updated intrinsics. Use
+        ``InterpolationMode.NEAREST_EXACT`` for nearest-neighbor resampling.
+
     Args:
         inpt: The intrinsics to update.
         size: Target ``(h, w)`` after resize.
@@ -146,6 +151,11 @@ def resized_crop_camera_intrinsics(
     **kwargs: Any,
 ) -> CameraIntrinsics:
     """Update :class:`~vision3d.tensors.CameraIntrinsics` for a crop followed by a resize.
+
+    .. note::
+        With tensor images, ``InterpolationMode.NEAREST`` misaligns the
+        image content with the updated intrinsics. Use
+        ``InterpolationMode.NEAREST_EXACT`` for nearest-neighbor resampling.
 
     Args:
         inpt: The intrinsics to update.

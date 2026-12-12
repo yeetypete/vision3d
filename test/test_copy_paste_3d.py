@@ -20,6 +20,7 @@ from vision3d.tensors import (
     PointCloud3D,
 )
 from vision3d.transforms import CopyPaste3D
+from vision3d.transforms._copy_paste_3d import _hull_mask_from_projected
 
 CAR = 0
 PED = 1
@@ -518,6 +519,35 @@ class TestMultiClass:
 
 # Camera crop extraction
 class TestCameraExtract:
+    @pytest.mark.parametrize(
+        ("u_range", "v_range"),
+        [
+            ((2.2, 5.8), (1.4, 3.6)),
+            ((2.7, 5.3), (0.2, 6.9)),
+            ((0.6, 1.4), (4.5, 8.5)),
+        ],
+    )
+    def test_hull_mask_matches_projected_pixels(
+        self, u_range: tuple[float, float], v_range: tuple[float, float]
+    ) -> None:
+        img_h, img_w = 10, 12
+        (u0, u1), (v0, v1) = u_range, v_range
+        # Box corners projected to an axis-aligned rectangle in the image.
+        uv = torch.tensor([[u0, v0], [u1, v0], [u1, v1], [u0, v1]] * 2)
+        result = _hull_mask_from_projected(uv, torch.ones(8), img_h, img_w)
+        assert result is not None
+        mask, (x_min, y_min, _, _), _ = result
+        actual = torch.zeros(img_h, img_w, dtype=torch.bool)
+        actual[y_min : y_min + mask.shape[0], x_min : x_min + mask.shape[1]] = mask
+
+        # Pixel (i, j) covers u in [j, j + 1) and v in [i, i + 1). The mask
+        # holds every pixel the rectangle touches.
+        expected = torch.zeros(img_h, img_w, dtype=torch.bool)
+        expected[
+            math.floor(v0) : math.floor(v1) + 1, math.floor(u0) : math.floor(u1) + 1
+        ] = True
+        assert torch.equal(actual, expected)
+
     def test_extracts_camera_crops(self) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         cp(*_make_fusion_batch(batch_size=1, num_boxes=2))
