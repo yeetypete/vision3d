@@ -45,6 +45,7 @@ from vision3d.datasets.nuscenes import (
 from vision3d.ops import box3d_convert
 from vision3d.ops._rotation import _quaternion_to_rotation_matrix, _wrap_angle
 from vision3d.tensors import BoundingBox3DFormat, GridMask3D
+from vision3d.transforms import ClosePointFilter
 
 # Datasets return CPU tensors by convention.
 pytestmark = pytest.mark.skip_device("cuda")
@@ -409,15 +410,13 @@ def test_empty_annotations_have_format_shape(
 
 
 def _devkit_multisweep(
-    nusc: devkit_NuScenes, sample_token: str, num_sweeps: int
+    nusc: devkit_NuScenes,
+    sample_token: str,
+    num_sweeps: int,
+    min_distance: float = 0.0,
 ) -> torch.Tensor:
-    # Accumulate sweeps with the nuscenes-devkit. ``min_distance=0`` disables
-    # its close-point removal (which our loader does not do) so the point clouds
-    # match. The devkit keeps (x, y, z, intensity) and a separate time vector.
-    # it drops the ring column.
-    # TODO: provide close-point removal as a reusable distance-filter transform
-    # rather than baking it into NuScenes3D, so ego self-returns can be filtered
-    # like the devkit.
+    # Accumulate sweeps with the nuscenes-devkit. The devkit keeps
+    # (x, y, z, intensity) and a separate time vector; it drops the ring column.
     sample = nusc.get("sample", sample_token)
     pc, times = LidarPointCloud.from_file_multisweep(
         nusc,
@@ -425,7 +424,7 @@ def _devkit_multisweep(
         chan="LIDAR_TOP",
         ref_chan="LIDAR_TOP",
         nsweeps=num_sweeps,
-        min_distance=0.0,
+        min_distance=min_distance,
     )
     return torch.cat(
         [torch.from_numpy(pc.points.T), torch.from_numpy(times.T)], dim=1
@@ -438,18 +437,28 @@ def _drop_ring(points: torch.Tensor) -> torch.Tensor:
     return torch.cat([points[:, :4], points[:, 5:]], dim=1)
 
 
-@pytest.mark.parametrize("num_sweeps", [3, 10])
+@pytest.mark.parametrize(
+    ("num_sweeps", "min_distance"), [(3, 0.0), (10, 0.0), (10, 1.0)]
+)
 def test_nuscenes3d_sweeps_match_devkit(
-    mini_root: Path, devkit_db: devkit_NuScenes, num_sweeps: int
+    mini_root: Path, devkit_db: devkit_NuScenes, num_sweeps: int, min_distance: float
 ) -> None:
     """Aggregated multi-sweep clouds match the devkit ``from_file_multisweep``."""
     ds = NuScenes3D(
-        mini_root, version="v1.0-mini", split="train", num_sweeps=num_sweeps
+        mini_root,
+        version="v1.0-mini",
+        split="train",
+        num_sweeps=num_sweeps,
+        min_distance=min_distance,
     )
-    single = NuScenes3D(mini_root, version="v1.0-mini", split="train")
+    single = NuScenes3D(
+        mini_root, version="v1.0-mini", split="train", min_distance=min_distance
+    )
     for index in (0, len(ds) // 2, len(ds) - 1):
         points = ds[index][0]["points"]
-        ref = _devkit_multisweep(devkit_db, ds._sample_tokens[index], num_sweeps)
+        ref = _devkit_multisweep(
+            devkit_db, ds._sample_tokens[index], num_sweeps, min_distance
+        )
         assert points.shape[1] == 6
         # Aggregating sweeps only adds points to the key-frame.
         assert points.shape[0] >= single[index][0]["points"].shape[0]
@@ -479,6 +488,27 @@ def test_nuscenes3d_sweeps_scene_start(
     torch.testing.assert_close(
         _drop_ring(points), _devkit_multisweep(devkit_db, token, 10), atol=1e-3, rtol=0
     )
+
+
+def test_nuscenes3d_close_point_filter_matches_devkit(
+    mini_root: Path, devkit_db: devkit_NuScenes
+) -> None:
+    """ClosePointFilter matches devkit removal for a single lidar sweep."""
+    ds = NuScenes3D(
+        mini_root,
+        version="v1.0-mini",
+        split="train",
+        transforms=ClosePointFilter(),
+    )
+    index = len(ds) // 2
+    points = ds[index][0]["points"]
+    ref = _devkit_multisweep(
+        devkit_db, ds._sample_tokens[index], num_sweeps=1, min_distance=1.0
+    )
+
+    # A single-sweep dataset cloud has (x, y, z, intensity, ring), while the
+    # devkit result has (x, y, z, intensity, time). Compare their shared data.
+    torch.testing.assert_close(points[:, :4], ref[:, :4], atol=1e-6, rtol=0)
 
 
 def _write_map(path: Path) -> Path:
@@ -571,11 +601,10 @@ def test_map_compares_versions_numerically(tmp_path: Path) -> None:
         ({"map_resolution": 0.0}, "map_resolution"),
         ({"map_size": (100.0,)}, "two extents"),
         ({"map_size": (0.1, 100.0)}, "at least one cell"),
+        ({"min_distance": -1.0}, "min_distance"),
     ],
 )
-def test_map_args_are_validated(
-    tmp_path: Path, kwargs: dict[str, Any], match: str
-) -> None:
+def test_args_are_validated(tmp_path: Path, kwargs: dict[str, Any], match: str) -> None:
     with pytest.raises(ValueError, match=match):
         NuScenes3D(tmp_path, **kwargs)
 

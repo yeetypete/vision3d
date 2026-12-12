@@ -50,6 +50,7 @@ from vision3d.tensors import (
     GridMask3D,
     PointCloud3D,
 )
+from vision3d.transforms.functional import filter_close_points_point_cloud
 
 # Box formats that NuScenes3D can return.
 _BOX_FORMATS = (
@@ -1575,6 +1576,9 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
             time-offset column (seconds before the key-frame) is appended to
             every point. Scenes shorter than ``num_sweeps`` contribute as many
             sweeps as are available. Default: ``1``.
+        min_distance (float): Remove points with ``abs(x)`` and ``abs(y)``
+            below this value from each sweep, in its own sensor frame, before
+            accumulation. Default: ``0.0`` (off).
         map_size (tuple of float): Extent ``(x, y)`` in meters of the map
             patch centered on the lidar. Default: ``(100.0, 100.0)``.
         map_resolution (float): Edge length in meters of a map cell. Each
@@ -1637,6 +1641,7 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
         target_keys: Collection[str] | Literal["all"] | None = None,
         transforms: Any | None = None,
         num_sweeps: int = 1,
+        min_distance: float = 0.0,
         map_size: tuple[float, float] = (100.0, 100.0),
         map_resolution: float = 0.5,
         box_format: BoundingBox3DFormat | str = BoundingBox3DFormat.XYZLWHY,
@@ -1659,6 +1664,8 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
         )
         if num_sweeps < 1:
             raise ValueError(f"num_sweeps must be >= 1, got {num_sweeps}.")
+        if min_distance < 0:
+            raise ValueError(f"min_distance must be >= 0, got {min_distance}.")
         if map_resolution <= 0:
             raise ValueError(f"map_resolution must be > 0, got {map_resolution}.")
         if len(map_size) != 2:
@@ -1688,6 +1695,7 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
         self.split = split
         self.transforms = transforms
         self.num_sweeps = num_sweeps
+        self.min_distance = min_distance
         self.map_size = map_size
         self.map_resolution = map_resolution
 
@@ -1888,7 +1896,9 @@ class NuScenes3D(Dataset[tuple[FusionInputs, SampleTargets]]):
     def _load_lidar(self, lidar_data: _SampleData) -> Tensor:
         path = self.root / lidar_data["filename"]
         points = np.fromfile(path, dtype=np.float32).reshape(-1, 5)
-        return torch.from_numpy(points)
+        return filter_close_points_point_cloud(
+            torch.from_numpy(points), radius=self.min_distance
+        )
 
     def _load_lidar_sweeps(
         self, lidar_data: _SampleData, lidar_to_global: Tensor
