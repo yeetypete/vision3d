@@ -110,8 +110,17 @@ _REFUSED: frozenset[str] = frozenset(
         # Cross-sample mixing
         "CutMix",
         "MixUp",
+        # Deprecated by torchvision. Casts all inputs, including 3D geometry.
+        "ConvertImageDtype",
     }
 )
+
+_REFUSAL_REASONS: dict[str, str] = {
+    "ConvertImageDtype": (
+        "it casts the 3D tensors along with the images. Use "
+        "ToDtype(dtype, scale=True) to convert only the images"
+    ),
+}
 
 
 #: Torchvision v2 transforms forwarded without vision3d mixins. Conversion
@@ -215,11 +224,15 @@ class _Refuse3DAwareMixin(_T.Transform):
             }
         )
         if incompatible_types:
+            name = type(self).__name__
+            reason = _REFUSAL_REASONS.get(
+                name,
+                "applying it without coordinated changes to the 3D scene "
+                "would break geometric consistency",
+            )
             msg = (
-                f"{type(self).__name__} cannot operate on samples that "
-                f"contain vision3d TVTensors {incompatible_types}: applying "
-                f"it without coordinated changes to the 3D scene would "
-                f"break geometric consistency."
+                f"{name} cannot operate on samples that contain vision3d "
+                f"TVTensors {incompatible_types}: {reason}."
             )
             raise TypeError(msg)
         super().check_inputs(flat_inputs)
