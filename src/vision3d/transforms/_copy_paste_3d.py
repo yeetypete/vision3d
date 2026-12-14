@@ -445,6 +445,16 @@ class CopyPaste3D(Transform):
             before falling back to its original (un-jittered) pose. Larger
             values raise the chance of placing a genuinely jittered object in a
             crowded scene. Ignored when jittering is disabled. Default: ``5``.
+        p: Probability of applying the augmentation. Default: ``1.0``.
+        labels_getter: How to locate each sample's per-box label tensor, which
+            is extended in sync with the pasted boxes. Pass a callable that
+            takes the batch and returns the label tensors stored in it, one per
+            sample, or ``None``. Alternatively, pass the string ``"default"``
+            (the default) to apply torchvision's heuristic to each mapping that
+            holds a box set, which finds the labels under a case-insensitive
+            ``"labels"`` key, or else the first key containing ``"label"``, and
+            raises if such a mapping has no such key, or pass ``None`` for a
+            batch without labels.
         scale_range: Random scale factor drawn uniformly per pasted object
             before the overlap check. Objects are scaled about the centre of
             their bottom face, so they keep their resting height. Either a
@@ -456,16 +466,6 @@ class CopyPaste3D(Transform):
         height_axis: Local box axis that points up (``0`` = length,
             ``1`` = width, ``2`` = height). Scaling is anchored at the centre of
             the box face on the negative side of this axis. Default: ``2``.
-        p: Probability of applying the augmentation. Default: ``1.0``.
-        labels_getter: How to locate each sample's per-box label tensor, which
-            is extended in sync with the pasted boxes. Pass a callable that
-            takes the batch and returns the label tensors stored in it, one per
-            sample, or ``None``. Alternatively, pass the string ``"default"``
-            (the default) to apply torchvision's heuristic to each mapping that
-            holds a box set, which finds the labels under a case-insensitive
-            ``"labels"`` key, or else the first key containing ``"label"``, and
-            raises if such a mapping has no such key, or pass ``None`` for a
-            batch without labels.
     """
 
     def __init__(
@@ -476,10 +476,10 @@ class CopyPaste3D(Transform):
         offset_range: _AxisRanges = (0.0, 0.0),
         offset_std: _OffsetStd = None,
         max_jitter_attempts: int = 5,
-        scale_range: _AxisRanges = (1.0, 1.0),
-        height_axis: int = 2,
         p: float = 1.0,
         labels_getter: str | Callable[[Any], Any] | None = "default",
+        scale_range: _AxisRanges = (1.0, 1.0),
+        height_axis: int = 2,
     ) -> None:
         super().__init__()
         if not (0.0 <= p <= 1.0):
