@@ -23,6 +23,10 @@ updates:
       prefix: "chore"
       include: "scope"
     groups:
+      ruff:
+        patterns: ["ruff"]
+      pyrefly:
+        patterns: ["pyrefly"]
       production-dependencies:
         dependency-type: "production"
       development-dependencies:
