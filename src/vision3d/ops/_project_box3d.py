@@ -40,7 +40,10 @@ def project_box3d_to_image(
     The field of view is the pyramid from the camera center through the image
     borders. The camera frame follows :func:`project_to_image`: ``z`` is the
     depth along the optical axis, and ``x`` and ``y`` map to image ``u``
-    (right) and ``v`` (down) through the intrinsics.
+    (right) and ``v`` (down) through the intrinsics. Pixel coordinates follow
+    the convention of :class:`~vision3d.tensors.CameraIntrinsics`: the image
+    spans from ``(0, 0)`` at its top-left corner to ``(width, height)`` at
+    its bottom-right corner.
 
     The camera is a pinhole without lens distortion, as in
     :func:`project_to_image`. A distorted image bends straight box edges, so
