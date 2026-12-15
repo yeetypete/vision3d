@@ -1,9 +1,16 @@
 import math
 import pickle
+from collections.abc import Callable
 from typing import Any
 
 import torch
 from torch.utils._pytree import tree_flatten
+
+# Private, but the only way to list the kernels vision3d adds to torchvision's
+# functionals.
+from torchvision.transforms.v2.functional._utils import (
+    _KERNEL_REGISTRY as _TV_KERNEL_REGISTRY,
+)
 
 from vision3d.ops._rotation import _euler_to_quaternion, _quaternion_canonical
 from vision3d.tensors import (
@@ -16,12 +23,38 @@ from vision3d.tensors import (
     PointCloud3D,
 )
 from vision3d.transforms import Transform
+from vision3d.transforms.functional._registry import _KERNEL_REGISTRY
+
+VISION3D_TYPES: tuple[type, ...] = (
+    PointCloud3D,
+    BoundingBoxes3D,
+    CameraImages,
+    CameraExtrinsics,
+    CameraIntrinsics,
+    GridMask3D,
+)
 
 ALL_BOX_FORMATS = list(BoundingBox3DFormat)
 ROTATED_BOX_FORMATS = [f for f in ALL_BOX_FORMATS if BoundingBox3DFormat.is_rotated(f)]
 AXIS_ALIGNED_BOX_FORMATS = [
     f for f in ALL_BOX_FORMATS if not BoundingBox3DFormat.is_rotated(f)
 ]
+
+
+def registered_kernels() -> list[tuple[Callable[..., Any], type]]:
+    """List the ``(functional, type)`` pairs that have a vision3d kernel.
+
+    Returns:
+        The pairs, vision3d's own functionals first, then torchvision's.
+    """
+    pairs = [(f, t) for f, kernels in _KERNEL_REGISTRY.items() for t in kernels]
+    pairs += [
+        (f, t)
+        for f, kernels in _TV_KERNEL_REGISTRY.items()
+        for t in kernels
+        if t in VISION3D_TYPES
+    ]
+    return pairs
 
 
 def make_bounding_boxes_3d(
