@@ -182,12 +182,65 @@ class TestBox3dTruncation:
         truncation = box3d_truncation(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
         assert truncation.tolist() == [0.0]
 
-    def test_point_box_is_one(
+    def test_point_box_is_in_or_out(
         self, identity_ext: torch.Tensor, simple_K: torch.Tensor
     ) -> None:
-        boxes = torch.tensor([[0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]])
+        # Points: in view, behind the camera, right of the image, on the
+        # right image border, and at the camera center.
+        boxes = torch.tensor(
+            [
+                [0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, -10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [7.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [6.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ]
+        )
+        simple_K = simple_K.clone()
+        simple_K[0, 2] = 340.0  # the right border is the plane x = 0.6 z
         truncation = box3d_truncation(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
-        assert truncation.tolist() == [1.0]
+        assert truncation.tolist() == [0.0, 1.0, 1.0, 0.0, 1.0]
+
+    @pytest.mark.parametrize("axis", [0, 1, 2])
+    def test_segment_box_in_view_is_zero(
+        self, axis: int, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        box = [0.2, -0.1, 10.0, 0.0, 0.0, 0.0, 0.3, 0.2, 0.1]
+        box[3 + axis] = 1.5
+        truncation = box3d_truncation(
+            torch.tensor([box]), FMT, identity_ext, simple_K, IMAGE_SIZE
+        )
+        assert truncation.tolist() == [0.0]
+
+    def test_segment_box_uses_length(
+        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        # Segments at depth 10 along x in [5.9, 6.9], half right of the
+        # border x = 6.4; centered at x = 6.5 and turned about z by 60
+        # degrees, spanning x in [6.25, 6.75], so 0.35 of its 0.5 extent in
+        # x is beyond the border; and
+        # along the optical axis from z = -1 to 9, its half behind the camera
+        # outside.
+        boxes = torch.tensor(
+            [
+                [6.4, 0.0, 10.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [6.5, 0.0, 10.0, 1.0, 0.0, 0.0, math.pi / 3, 0.0, 0.0],
+                [0.0, 0.0, 4.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0],
+            ]
+        )
+        truncation = box3d_truncation(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
+        torch.testing.assert_close(truncation, torch.tensor([0.5, 0.7, 0.1]))
+
+    @pytest.mark.parametrize("thickness", [0.0, 1e-12, 1e-7, 1e-5, 1e-3])
+    def test_nearly_linear_box_is_continuous(
+        self, thickness: float, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        # As test_segment_box_uses_length, with a small thickness in y and z.
+        boxes = torch.tensor(
+            [[6.4, 0.0, 10.0, 1.0, thickness, thickness, 0.0, 0.0, 0.0]]
+        )
+        truncation = box3d_truncation(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
+        torch.testing.assert_close(truncation, torch.tensor([0.5]), atol=1e-4, rtol=0)
 
     @pytest.mark.parametrize("seed", range(2))
     def test_matches_reference(self, seed: int, device: torch.device) -> None:

@@ -47,10 +47,12 @@ def box3d_truncation(
     Returns:
         Truncation ``[..., N]`` in ``[0, 1]`` of each box in each camera: 0
         for a box fully inside the field of view, and 1 for a box fully
-        outside. For a flat box (one size zero, or negligible against the
-        others), it is the fraction of its surface area outside instead. A
-        box without surface area, such as a point or a line segment, gives
-        1. The dtype is that of floating point ``boxes``; integer boxes give
+        outside. A box with sizes that are zero, or negligible against its
+        largest size, falls back to a lower dimension: a flat box (one such
+        size) gives the fraction of its surface area outside, a line segment
+        (two) the fraction of its length, and a point (three) 0 when it is in
+        the field of view and 1 otherwise. A point at the camera center is
+        outside. The dtype is that of floating point ``boxes``; integer boxes give
         the promoted floating point dtype of the inputs. The leading
         dimensions ``...`` are the broadcast batch dimensions of the
         cameras, none for a single camera.
@@ -94,18 +96,53 @@ def box3d_truncation(
     surface_inside = area_inside.norm(dim=-1).sum(dim=-1)
 
     # A box is flat when its shortest edge is negligible against its longest:
-    # its volume is then lost to rounding. Edges from corner 0 to corners 1,
-    # 3 and 4, as the first face is (0, 3, 2, 1) and the third (0, 4, 7, 3).
-    corner = whole[..., 0, 0, None, :]  # [..., N, 1, 3]
-    edges = torch.stack(
+    # its volume is then lost to rounding. Likewise it is a line segment when
+    # its two shorter edges are, and a point when all are zero. Edges from
+    # corner 0 to corners 1, 3 and 4, as the first face is (0, 3, 2, 1) and
+    # the third (0, 4, 7, 3).
+    corner = whole[..., 0, 0, :]  # [..., N, 3]
+    ends = torch.stack(
         [whole[..., 0, 3, :], whole[..., 0, 1, :], whole[..., 2, 1, :]], dim=-2
     )  # [..., N, 3, 3]
-    lengths = (edges - corner).norm(dim=-1)  # [..., N, 3]
+    lengths = (ends - corner.unsqueeze(-2)).norm(dim=-1)  # [..., N, 3]
+    shortest, middle, longest = lengths.sort(dim=-1).values.unbind(dim=-1)
     rel_tol = torch.finfo(boxes.dtype).eps ** 0.5
-    solid = lengths.amin(dim=-1) > rel_tol * lengths.amax(dim=-1)
+    solid = shortest > rel_tol * longest
+    flat = middle > rel_tol * longest
+    linear = longest > 0
 
-    measure_whole = torch.where(solid, volume_whole, surface_whole)
-    measure_inside = torch.where(solid, volume_inside, surface_inside)
+    # A segment lies along one of the edges from corner 0, and the others
+    # have no length. Its clipped polygon runs along it and back.
+    segments = torch.stack([corner.unsqueeze(-2).expand_as(ends), ends], dim=-2)
+    seg_empty = torch.zeros(ends.shape[:-1], dtype=torch.bool, device=boxes.device)
+    for normal in planes:
+        segments, seg_empty = _clip_polygons(segments, seg_empty, normal, 0.0)
+    perimeter = (segments.roll(-1, dims=-2) - segments).norm(dim=-1).sum(dim=-1)
+    length_whole = lengths.sum(dim=-1)
+    length_inside = (perimeter / 2).masked_fill(seg_empty, 0.0).sum(dim=-1)
+
+    # A point is in view in front of the camera, on the inner side of every
+    # field-of-view plane.
+    point_in_view = corner[..., 2] > 0
+    for normal in planes:
+        dist = (corner * normal[..., 0, 0, :]).sum(dim=-1)  # [..., N]
+        point_in_view = point_in_view & (dist >= 0)
+
+    ones = torch.ones_like(volume_whole)
+    measure_whole = torch.where(
+        solid,
+        volume_whole,
+        torch.where(flat, surface_whole, torch.where(linear, length_whole, ones)),
+    )
+    measure_inside = torch.where(
+        solid,
+        volume_inside,
+        torch.where(
+            flat,
+            surface_inside,
+            torch.where(linear, length_inside, point_in_view.to(ones.dtype)),
+        ),
+    )
     tiny = torch.finfo(boxes.dtype).tiny
     ratio = measure_inside / torch.where(
         measure_whole.abs() > tiny, measure_whole, torch.full_like(measure_whole, tiny)
