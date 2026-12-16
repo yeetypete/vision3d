@@ -55,6 +55,10 @@ class RangeFilter3D(Transform):
         if len(point_cloud_range) != 6:
             msg = "point_cloud_range must have 6 elements (x_min, y_min, z_min, x_max, y_max, z_max)"
             raise ValueError(msg)
+        lows, highs = point_cloud_range[:3], point_cloud_range[3:]
+        if any(low > high for low, high in zip(lows, highs, strict=True)):
+            msg = f"point_cloud_range must satisfy min <= max on every axis, got {point_cloud_range}."
+            raise ValueError(msg)
         self.point_cloud_range = tuple(point_cloud_range)
         self.labels_getter = labels_getter
         self._labels_getter = _parse_labels_getter(labels_getter)
