@@ -82,6 +82,7 @@ _INVALID: dict[str, Callable[[], Any]] = {
         ClosePointFilter(),
     ],
     "range_filter_before_rotate": lambda: [_range_filter(), RandomRotate3D()],
+    "range_filter_before_point_jitter": lambda: [_range_filter(), PointJitter()],
     "range_filter_before_image_flip": lambda: [
         _range_filter(),
         v2.RandomHorizontalFlip(),

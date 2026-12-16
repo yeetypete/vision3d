@@ -10,7 +10,7 @@ from ._copy_paste_3d import CopyPaste3D
 from ._dropout import RandomLidarSectorDrop, RandomModalityDrop
 from ._geometry import RandomFlip3D, RandomRotate3D, RandomScale3D, RandomTranslate3D
 from ._object_min_points_filter import ObjectMinPointsFilter
-from ._point_cloud import ClosePointFilter
+from ._point_cloud import ClosePointFilter, PointJitter
 from ._range_filter import RangeFilter3D
 
 _Transform = Callable[..., Any]
@@ -79,11 +79,10 @@ _ORDER_RULES: tuple[_OrderRule, ...] = (
         ),
     ),
     _OrderRule(
-        before=_SPATIAL,
+        before=(*_SPATIAL, PointJitter),
         after=(RangeFilter3D,),
         reason=(
-            "spatial transforms can move points and boxes out of the range "
-            "that RangeFilter3D keeps"
+            "it can move points or boxes out of the range that RangeFilter3D keeps"
         ),
     ),
 )
