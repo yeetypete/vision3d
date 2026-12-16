@@ -10,7 +10,12 @@ import torch
 from common_utils import ALL_BOX_FORMATS, make_bounding_boxes_3d
 from torch.utils._pytree import tree_flatten
 
-from vision3d.ops import box3d_convert, box3d_overlap, points_in_boxes_3d
+from vision3d.ops import (
+    box3d_convert,
+    box3d_overlap,
+    extract_box3d_params,
+    points_in_boxes_3d,
+)
 from vision3d.tensors import (
     BoundingBox3DFormat,
     BoundingBoxes3D,
@@ -35,7 +40,7 @@ _PASTE_FILL = 0.9
 _SCENE_FILL = 0.1
 _FILL_TOL = 0.1
 
-# Absolute tolerance for float comparisons in scene units (centres, bounds).
+# Absolute tolerance for float comparisons in scene units (centers, bounds).
 _ATOL = 1e-4
 
 
@@ -737,7 +742,7 @@ class TestOffset:
         pasted = out_boxes[n_original:]
         assert pasted.shape[0] > 0, "expected objects to be pasted"
 
-        # Each pasted centre must equal some unmodified source centre, either
+        # Each pasted center must equal some unmodified source center, either
         # shifted by the per-axis offset or (when every jittered pose collided)
         # left at the original pose (the documented fallback). XYZXYZ stores
         # the min corner at indices 0:3, which also translates rigidly, so the
@@ -822,7 +827,7 @@ class TestOffset:
         # Never escapes the interval.
         assert s.min().item() >= -1.0 - _ATOL
         assert s.max().item() <= 1.0 + _ATOL
-        # Centred on the midpoint (true mean 0) within a few stderrs.
+        # Centered on the midpoint (true mean 0) within a few stderrs.
         mean_tol = _SIGMA_TOL * _sample_mean_stderr(nominal_std, n)
         assert abs(s.mean().item()) < mean_tol
         # Truncation at +/-1 (= +/-3.3 sigma) is negligible, so the realized std
@@ -894,7 +899,7 @@ class TestOffset:
         # Paste into an empty scene so nothing can collide: every candidate is
         # placed at its jittered pose, never the original-pose fallback. With a
         # wide random range each drawn offset is non-zero (a.s.), so every
-        # pasted centre must differ from every source centre.
+        # pasted center must differ from every source center.
         cp = CopyPaste3D(
             target_counts={CAR: 5}, min_points=1, offset_range=(-25.0, 25.0)
         )
@@ -914,7 +919,7 @@ class TestOffset:
         pasted = out_targets[0]["boxes"].as_subclass(torch.Tensor)
         assert pasted.shape[0] > 0, "expected objects to be pasted"
         for box in pasted:
-            # L1 distance to the nearest source centre: a real displacement
+            # L1 distance to the nearest source center: a real displacement
             # means it coincides with none of them. (DB boxes live on CPU.)
             dist = (src - box[:3].cpu()).abs().sum(dim=1)
             assert dist.min().item() > _ATOL
@@ -949,7 +954,7 @@ class TestOffset:
         assert (images > _PASTE_FILL - _FILL_TOL).any(), "Pasted crop pixels appear"
         assert (images < _SCENE_FILL + _FILL_TOL).any(), "Original pixels remain"
 
-        # The pasted 3-D centres are shifted by the offset (or, when every
+        # The pasted 3-D centers are shifted by the offset (or, when every
         # jittered pose collided, left at the source pose as documented).
         src = [
             tuple(round(v, 3) for v in e.box[:3].tolist()) for e in cp._database[CAR]
@@ -981,6 +986,103 @@ class TestDeterminism:
             return out_targets[0]["boxes"].shape[0]
 
         assert run_with_seed(42) == run_with_seed(42)
+
+
+# Object scaling
+def _single_object(fmt: BoundingBox3DFormat) -> _Batch:
+    # One CAR box with all of its points strictly inside, in any format.
+    boxes = make_bounding_boxes_3d(format=fmt, num_boxes=1)
+    c, h, r = extract_box3d_params(boxes.as_subclass(torch.Tensor), fmt)
+    local = (torch.rand(20, 3) * 2 - 1) * h * 0.9
+    inputs = ({"points": PointCloud3D(c + local @ r[0].T)},)
+    targets = ({"boxes": boxes, "labels": torch.tensor([CAR])},)
+    return inputs, targets
+
+
+class TestScaling:
+    def test_single_range_draws_one_factor_per_object(self) -> None:
+        cp = CopyPaste3D(target_counts={CAR: 10}, scale_range=(0.5, 1.5))
+        torch.manual_seed(0)
+        s = cp._sample_scales(_N_SAMPLES)
+        assert s.shape == (_N_SAMPLES, 3)
+        assert s.min() >= 0.5
+        assert s.max() <= 1.5
+        assert (s == s[:, :1]).all()
+
+    def test_per_dim_ranges_bound_each_dimension(self) -> None:
+        ranges = ((0.5, 0.6), (0.9, 1.0), (1.4, 1.5))
+        cp = CopyPaste3D(target_counts={CAR: 10}, scale_range=ranges)
+        torch.manual_seed(0)
+        s = cp._sample_scales(_N_SAMPLES)
+        lo, hi = torch.tensor(ranges).T
+        assert ((s >= lo) & (s <= hi)).all()
+
+    @pytest.mark.parametrize("height_axis", [0, 1, 2])
+    @pytest.mark.parametrize("fmt", ALL_BOX_FORMATS)
+    def test_scales_box_and_points_about_bottom(
+        self, fmt: BoundingBox3DFormat, height_axis: int
+    ) -> None:
+        f = torch.tensor([1.5, 2.0, 0.5], device="cpu")
+        cp = CopyPaste3D(
+            target_counts={CAR: 1},
+            min_points=1,
+            scale_range=[(v, v) for v in f.tolist()],
+            height_axis=height_axis,
+        )
+        cp(*_single_object(fmt))
+        (src,) = cp._database[CAR]
+        assert src.points is not None
+        src_box, src_points = src.box.clone(), src.points.clone()
+        out_inputs, out_targets = cp(*_empty_scene(fmt))
+
+        c0, h0, r0 = extract_box3d_params(src_box.unsqueeze(0), fmt)
+        pasted = out_targets[0]["boxes"].as_subclass(torch.Tensor).cpu()
+        c1, h1, r1 = extract_box3d_params(pasted, fmt)
+        torch.testing.assert_close(h1, h0 * f)
+        torch.testing.assert_close(r1, r0)
+        # The center of the bottom face stays put.
+        up = r0[:, :, height_axis]
+        torch.testing.assert_close(
+            c1 - h1[:, height_axis] * up, c0 - h0[:, height_axis] * up
+        )
+        # Points are scaled per dimension in the box's own frame.
+        new_points = out_inputs[0]["points"][-src_points.shape[0] :].cpu()
+        torch.testing.assert_close(
+            (new_points[:, :3] - c1) @ r1[0], (src_points[:, :3] - c0) @ r0[0] * f
+        )
+        # The database keeps the unscaled object.
+        assert torch.equal(src.box, src_box)
+        assert torch.equal(src.points, src_points)
+
+    @pytest.mark.parametrize(("scale", "pasted"), [(1.0, True), (1.5, False)])
+    def test_overlap_check_sees_scaled_box(self, scale: float, pasted: bool) -> None:
+        fmt = BoundingBox3DFormat.XYZLWH
+        cp = CopyPaste3D(
+            target_counts={CAR: 2}, min_points=1, scale_range=(scale, scale)
+        )
+        inputs, targets = _single_object(fmt)
+        cp(inputs, targets)
+        # A neighbor 0.1 lengths away along x: free at scale 1, hit at 1.5.
+        neighbor = targets[0]["boxes"].as_subclass(torch.Tensor).clone()
+        neighbor[:, 0] += 1.1 * neighbor[:, 3]
+        scene = ({"points": PointCloud3D(torch.zeros(0, 3))},)
+        scene_targets = (
+            {
+                "boxes": BoundingBoxes3D(neighbor, format=fmt),
+                "labels": torch.tensor([CAR]),
+            },
+        )
+        _, out_targets = cp(scene, scene_targets)
+        assert (out_targets[0]["boxes"].shape[0] == 2) is pasted
+
+    def test_scales_camera_only_objects(self) -> None:
+        cp = CopyPaste3D(target_counts={CAR: 1}, scale_range=(2.0, 2.0))
+        torch.manual_seed(0)
+        cp(*_make_camera_batch(batch_size=1, num_boxes=1))
+        (src,) = cp._database[CAR]
+        _, out_targets = cp(*_empty_scene(src.format))
+        pasted = out_targets[0]["boxes"].as_subclass(torch.Tensor).cpu()
+        torch.testing.assert_close(pasted[0, 3:6], src.box[3:6] * 2)
 
 
 # Validation
@@ -1046,6 +1148,28 @@ class TestValidation:
             CopyPaste3D(
                 target_counts={CAR: 10}, offset_range=(5.0, 5.0), offset_std=0.5
             )
+
+    def test_scale_range_non_positive_raises(self) -> None:
+        with pytest.raises(ValueError, match="`scale_range` values should be positive"):
+            CopyPaste3D(target_counts={CAR: 10}, scale_range=(0.0, 1.5))
+
+    def test_scale_range_min_gt_max_raises(self) -> None:
+        with pytest.raises(ValueError, match="`scale_range` min must not exceed max"):
+            CopyPaste3D(target_counts={CAR: 10}, scale_range=(1.5, 0.5))
+
+    def test_scale_range_wrong_length_raises(self) -> None:
+        bad_range: Any = ((0.9, 1.1), (0.8, 1.2))
+        with pytest.raises(ValueError, match="`scale_range` should be a"):
+            CopyPaste3D(target_counts={CAR: 10}, scale_range=bad_range)
+
+    def test_scale_range_per_dim_scalar_entry_raises(self) -> None:
+        bad_range: Any = (1.0, (0.9, 1.1), (0.9, 1.1))
+        with pytest.raises(TypeError, match="must be a \\(min, max\\) pair"):
+            CopyPaste3D(target_counts={CAR: 10}, scale_range=bad_range)
+
+    def test_height_axis_out_of_range_raises(self) -> None:
+        with pytest.raises(ValueError, match="`height_axis` should be 0, 1, or 2"):
+            CopyPaste3D(target_counts={CAR: 10}, height_axis=3)
 
     def test_forward_empty_batch_is_noop(self) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10})
