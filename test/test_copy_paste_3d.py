@@ -39,7 +39,7 @@ _PASTE_FILL = 0.9
 _SCENE_FILL = 0.1
 _FILL_TOL = 0.1
 
-# Absolute tolerance for float comparisons in scene units (centres, bounds).
+# Absolute tolerance for float comparisons in scene units (centers, bounds).
 _ATOL = 1e-4
 
 
@@ -712,7 +712,7 @@ class TestOffset:
         pasted = out_boxes[n_original:]
         assert pasted.shape[0] > 0, "expected objects to be pasted"
 
-        # Each pasted centre must equal some unmodified source centre, either
+        # Each pasted center must equal some unmodified source center, either
         # shifted by the per-axis offset or (when every jittered pose collided)
         # left at the original pose (the documented fallback). XYZXYZ stores
         # the min corner at indices 0:3, which also translates rigidly, so the
@@ -797,7 +797,7 @@ class TestOffset:
         # Never escapes the interval.
         assert s.min().item() >= -1.0 - _ATOL
         assert s.max().item() <= 1.0 + _ATOL
-        # Centred on the midpoint (true mean 0) within a few stderrs.
+        # Centered on the midpoint (true mean 0) within a few stderrs.
         mean_tol = _SIGMA_TOL * _sample_mean_stderr(nominal_std, n)
         assert abs(s.mean().item()) < mean_tol
         # Truncation at +/-1 (= +/-3.3 sigma) is negligible, so the realized std
@@ -869,7 +869,7 @@ class TestOffset:
         # Paste into an empty scene so nothing can collide: every candidate is
         # placed at its jittered pose, never the original-pose fallback. With a
         # wide random range each drawn offset is non-zero (a.s.), so every
-        # pasted centre must differ from every source centre.
+        # pasted center must differ from every source center.
         cp = CopyPaste3D(
             target_counts={CAR: 5}, min_points=1, offset_range=(-25.0, 25.0)
         )
@@ -889,7 +889,7 @@ class TestOffset:
         pasted = out_targets[0]["boxes"].as_subclass(torch.Tensor)
         assert pasted.shape[0] > 0, "expected objects to be pasted"
         for box in pasted:
-            # L1 distance to the nearest source centre: a real displacement
+            # L1 distance to the nearest source center: a real displacement
             # means it coincides with none of them. (DB boxes live on CPU.)
             dist = (src - box[:3].cpu()).abs().sum(dim=1)
             assert dist.min().item() > _ATOL
@@ -924,7 +924,7 @@ class TestOffset:
         assert (images > _PASTE_FILL - _FILL_TOL).any(), "Pasted crop pixels appear"
         assert (images < _SCENE_FILL + _FILL_TOL).any(), "Original pixels remain"
 
-        # The pasted 3-D centres are shifted by the offset (or, when every
+        # The pasted 3-D centers are shifted by the offset (or, when every
         # jittered pose collided, left at the source pose as documented).
         src = [
             tuple(round(v, 3) for v in e.box[:3].tolist()) for e in cp._database[CAR]
@@ -1010,7 +1010,7 @@ class TestScaling:
         c1, h1, r1 = extract_box3d_params(pasted, fmt)
         torch.testing.assert_close(h1, h0 * f)
         torch.testing.assert_close(r1, r0)
-        # The centre of the bottom face stays put.
+        # The center of the bottom face stays put.
         up = r0[:, :, height_axis]
         torch.testing.assert_close(
             c1 - h1[:, height_axis] * up, c0 - h0[:, height_axis] * up
@@ -1032,13 +1032,13 @@ class TestScaling:
         )
         inputs, targets = _single_object(fmt)
         cp(inputs, targets)
-        # A neighbour 0.1 lengths away along x: free at scale 1, hit at 1.5.
-        neighbour = targets[0]["boxes"].as_subclass(torch.Tensor).clone()
-        neighbour[:, 0] += 1.1 * neighbour[:, 3]
+        # A neighbor 0.1 lengths away along x: free at scale 1, hit at 1.5.
+        neighbor = targets[0]["boxes"].as_subclass(torch.Tensor).clone()
+        neighbor[:, 0] += 1.1 * neighbor[:, 3]
         scene = ({"points": PointCloud3D(torch.zeros(0, 3))},)
         scene_targets = (
             {
-                "boxes": BoundingBoxes3D(neighbour, format=fmt),
+                "boxes": BoundingBoxes3D(neighbor, format=fmt),
                 "labels": torch.tensor([CAR]),
             },
         )

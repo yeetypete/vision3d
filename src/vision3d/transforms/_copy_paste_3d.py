@@ -122,7 +122,7 @@ def _fill_convex_polygon(
     width: int,
     device: torch.device,
 ) -> Tensor:
-    """Rasterise a convex polygon into a boolean mask using Pillow.
+    """Rasterize a convex polygon into a boolean mask using Pillow.
 
     Args:
         vertices: CCW-ordered hull vertices ``(x, y)`` in crop-local coords.
@@ -248,7 +248,7 @@ def _apply_offset(
 
 
 def _scale_object(entry: ObjectEntry, factors: Tensor, height_axis: int) -> ObjectEntry:
-    """Return a copy of *entry* scaled about the centre of its bottom face.
+    """Return a copy of *entry* scaled about the center of its bottom face.
 
     Args:
         entry: Object to scale.
@@ -265,7 +265,7 @@ def _scale_object(entry: ObjectEntry, factors: Tensor, height_axis: int) -> Obje
     center, half, rot = centers[0], half_dims[0], rots[0]
     box = entry.box.clone()
     factors = factors.to(box)
-    # Shift the centre along the box's own height axis so the bottom face stays put.
+    # Shift the center along the box's own height axis so the bottom face stays put.
     shift = (factors[height_axis] - 1) * half[height_axis]
     new_center = center + shift * rot[:, height_axis]
     if entry.format is BoundingBox3DFormat.XYZXYZ:
@@ -437,7 +437,7 @@ class CopyPaste3D(Transform):
         offset_std: Standard deviation, in scene units, of the offset
             distribution. ``None`` (the default) draws offsets uniformly across
             ``offset_range``; a positive value draws from a normal distribution
-            centred on each range's midpoint and truncated to it. May be a
+            centered on each range's midpoint and truncated to it. May be a
             single value shared across axes or a 3-tuple of per-axis values
             (each a float, or ``None`` to keep that axis uniform).
             Default: ``None``.
@@ -456,7 +456,7 @@ class CopyPaste3D(Transform):
             raises if such a mapping has no such key, or pass ``None`` for a
             batch without labels.
         scale_range: Random scale factor drawn uniformly per pasted object
-            before the overlap check. Objects are scaled about the centre of
+            before the overlap check. Objects are scaled about the center of
             their bottom face, so they keep their resting height. Either a
             single ``(min, max)`` interval, drawn once per object and applied to
             all three dimensions, or a 3-tuple of intervals
@@ -464,7 +464,7 @@ class CopyPaste3D(Transform):
             independently per dimension of the box. ``(1.0, 1.0)`` disables
             scaling. Default: ``(1.0, 1.0)``.
         height_axis: Local box axis that points up (``0`` = length,
-            ``1`` = width, ``2`` = height). Scaling is anchored at the centre of
+            ``1`` = width, ``2`` = height). Scaling is anchored at the center of
             the box face on the negative side of this axis. Default: ``2``.
     """
 
@@ -801,7 +801,7 @@ class CopyPaste3D(Transform):
         """Draw ``n`` offsets for one axis from ``[lo, hi]``.
 
         Uniform when ``std`` is ``None``, otherwise a normal distribution
-        centred on the midpoint and truncated to the interval, sampled exactly
+        centered on the midpoint and truncated to the interval, sampled exactly
         via the inverse CDF (no rejection loop).
 
         Args:
