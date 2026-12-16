@@ -39,6 +39,7 @@ from vision3d.transforms._utils import (
     _parse_labels_getter,
     _resolve_labels,
 )
+from vision3d.transforms.functional._dropout import _dead_cameras
 
 
 @dataclass
@@ -417,6 +418,22 @@ class CopyPaste3D(Transform):
     frame, the pasted objects will disagree with the rest of the scene
     and the resulting boxes/points will be inconsistent.
 
+    It should also run before dropout transforms such as
+    :class:`RandomModalityDrop`, but is safe on their output. Dropped inputs
+    count as absent: an empty point cloud (``[0, C]``) and an all-zero camera
+    image.
+
+    - Pasting: points are not pasted into an empty point cloud, and crops are
+      not pasted into a dropped camera. The pasted object is still added to
+      the boxes and to the other inputs.
+    - Collecting: objects from a sample with an empty point cloud have no
+      points, so they fall below ``min_points`` and are not stored. Objects
+      visible in a dropped camera are not stored either, since their crop
+      there is missing.
+
+    Points pasted into a sector removed by :class:`RandomLidarSectorDrop`
+    cannot be detected, so that transform must run after this one.
+
     Args:
         target_counts: Dict mapping integer class label to desired object
             count per sample. E.g. ``{0: 15, 1: 10}``.
@@ -725,6 +742,10 @@ class CopyPaste3D(Transform):
             )
 
         for j, obj_points in valid:
+            # Visible in a dropped camera: its crop there is missing, so a
+            # pasted copy would disagree between lidar and cameras.
+            if has_cameras and j not in camera_crops_map:
+                continue
             label = int(labels[j].item())
             entry = ObjectEntry(
                 points=obj_points.detach().cpu() if obj_points is not None else None,
@@ -754,7 +775,9 @@ class CopyPaste3D(Transform):
                 the min_points filter.
 
         Returns:
-            Dict mapping box index to per-camera crop list.
+            Dict mapping box index to per-camera crop list. Objects visible
+            in a dropped (all-zero) camera are left out, since their crop in
+            that camera is missing.
         """
         images = inputs["images"]  # [N, C, H, W]
         extrinsics = inputs["extrinsics"]  # [N, 4, 4]
@@ -770,6 +793,8 @@ class CopyPaste3D(Transform):
         result: dict[int, list[CameraCrop | None]] = {
             j: [None] * n_cams for j in valid_indices
         }
+        dead = _dead_cameras(images.as_subclass(Tensor)).tolist()
+        in_dead_camera: set[int] = set()
         for cam_idx in range(n_cams):
             uv_all, depth_all = _project_boxes_to_camera(
                 valid_boxes, fmt, extrinsics[cam_idx], intrinsics[cam_idx]
@@ -780,6 +805,9 @@ class CopyPaste3D(Transform):
                 )
                 if hull_result is None:
                     continue
+                if dead[cam_idx]:
+                    in_dead_camera.add(j)
+                    continue
                 mask, (x_min, y_min, x_max, y_max), _depth = hull_result
                 crop = images[cam_idx, :, y_min : y_max + 1, x_min : x_max + 1]
                 result[j][cam_idx] = CameraCrop(
@@ -787,7 +815,7 @@ class CopyPaste3D(Transform):
                     mask=mask.detach().cpu(),
                     bbox=(x_min, y_min, x_max, y_max),
                 )
-        return result
+        return {j: crops for j, crops in result.items() if j not in in_dead_camera}
 
     def _sample_axis_offsets(
         self,
@@ -925,6 +953,9 @@ class CopyPaste3D(Transform):
             Modified ``(inputs, targets)`` dicts.
         """
         points = inputs.get("points")
+        # An empty cloud means the lidar is absent (e.g. dropped): it stays
+        # empty and objects are pasted into the other inputs only.
+        scene_points = points if points is not None and points.shape[0] > 0 else None
         boxes = targets["boxes"]
         labels = targets.get("labels", torch.zeros(0, dtype=torch.long))
         fmt = boxes.format
@@ -979,8 +1010,8 @@ class CopyPaste3D(Transform):
                     entry = replace(entry, box=box_k.detach().cpu())
                     pasted_entries.append(entry)
                     pasted_boxes.append(box_k)
-                    if entry.points is not None and points is not None:
-                        obj_points = entry.points.to(points.device).clone()
+                    if entry.points is not None and scene_points is not None:
+                        obj_points = entry.points.to(scene_points.device).clone()
                         obj_points[:, :3] += offset_k.to(obj_points.device)
                         pasted_points.append(obj_points)
                     pasted_labels.append(entry.label)
@@ -1019,8 +1050,8 @@ class CopyPaste3D(Transform):
                     entry = candidates[k]
                     pasted_entries.append(entry)
                     pasted_boxes.append(cand_boxes[k])
-                    if entry.points is not None and points is not None:
-                        pasted_points.append(entry.points.to(points.device))
+                    if entry.points is not None and scene_points is not None:
+                        pasted_points.append(entry.points.to(scene_points.device))
                     pasted_labels.append(entry.label)
                 all_boxes = torch.cat([all_boxes, cand_boxes[accepted_k]])
 
@@ -1032,11 +1063,11 @@ class CopyPaste3D(Transform):
         new_inputs: dict[str, Any] = {**inputs}
 
         # Point cloud update: remove scene points in pasted regions, add pasted points
-        if points is not None:
-            remove_mask = points_in_boxes_3d(points, pasted_boxes_tensor, fmt).any(
-                dim=1
-            )
-            kept_points = points[~remove_mask]
+        if scene_points is not None:
+            remove_mask = points_in_boxes_3d(
+                scene_points, pasted_boxes_tensor, fmt
+            ).any(dim=1)
+            kept_points = scene_points[~remove_mask]
             if pasted_points:
                 new_points = torch.cat([kept_points, torch.cat(pasted_points)])
             else:
@@ -1079,6 +1110,8 @@ class CopyPaste3D(Transform):
             Updated ``CameraImages`` or ``None`` if nothing to paste.
         """
         images = inputs["images"]  # [N, C, H, W] — cloned per-camera on write
+        # Dropped (all-zero) cameras stay dropped: nothing is pasted into them.
+        dead = _dead_cameras(images.as_subclass(Tensor)).tolist()
         extrinsics = inputs["extrinsics"]  # [N, 4, 4]
         intrinsics = inputs["intrinsics"]  # [N, 3, 3]
         n_cams = images.shape[0]
@@ -1110,6 +1143,8 @@ class CopyPaste3D(Transform):
         cloned = False
 
         for cam_idx in range(n_cams):
+            if dead[cam_idx]:
+                continue
             ext = extrinsics[cam_idx]  # [4, 4]
             K = intrinsics[cam_idx]  # [3, 3]
 

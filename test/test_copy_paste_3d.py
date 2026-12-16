@@ -655,6 +655,94 @@ class TestCameraPaste:
             assert isinstance(inp["images"], CameraImages)
 
 
+# Dropped inputs (output of the dropout transforms)
+def _drop_points(batch: _Batch) -> _Batch:
+    inputs, targets = batch
+    for inp in inputs:
+        inp["points"] = PointCloud3D(inp["points"][:0])
+    return inputs, targets
+
+
+def _drop_cameras(batch: _Batch, indices: list[int]) -> _Batch:
+    inputs, targets = batch
+    for inp in inputs:
+        images = inp["images"].clone()
+        images[indices] = 0
+        inp["images"] = CameraImages(images)
+    return inputs, targets
+
+
+def _populated(**kwargs: Any) -> CopyPaste3D:
+    cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
+    cp(*_make_fusion_batch(batch_size=2, num_boxes=5, **kwargs))
+    assert len(cp._database[CAR]) > 0
+    return cp
+
+
+class TestDroppedInputs:
+    def test_no_points_pasted_into_empty_cloud(self) -> None:
+        torch.manual_seed(0)
+        cp = _populated(image_fill=_PASTE_FILL)
+        batch = _drop_points(
+            _make_fusion_batch(batch_size=1, num_boxes=1, image_fill=_SCENE_FILL)
+        )
+        (out,), (tgt,) = cp(*batch)
+        assert out["points"].shape == (0, 3)
+        assert tgt["boxes"].shape[0] > 1
+        assert (out["images"] > _PASTE_FILL - _FILL_TOL).any()
+
+    def test_nothing_pasted_into_dead_cameras(self) -> None:
+        torch.manual_seed(0)
+        cp = _populated()
+        batch = _drop_cameras(_make_fusion_batch(batch_size=1, num_boxes=1), [0])
+        n_points = batch[0][0]["points"].shape[0]
+        (out,), (tgt,) = cp(*batch)
+        assert (out["images"] == 0).all()
+        assert tgt["boxes"].shape[0] > 1
+        assert out["points"].shape[0] > n_points
+
+    def test_only_live_cameras_pasted(self) -> None:
+        torch.manual_seed(0)
+        cp = _populated(num_cameras=3, image_fill=_PASTE_FILL)
+        batch = _drop_cameras(
+            _make_fusion_batch(
+                batch_size=1, num_boxes=1, num_cameras=3, image_fill=_SCENE_FILL
+            ),
+            [1],
+        )
+        (out,), _ = cp(*batch)
+        assert (out["images"][1] == 0).all()
+        for cam in (0, 2):
+            assert (out["images"][cam] > _PASTE_FILL - _FILL_TOL).any()
+
+    def test_empty_cloud_source_not_stored(self) -> None:
+        cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
+        cp(*_drop_points(_make_fusion_batch(batch_size=2, num_boxes=5)))
+        assert len(cp._database[CAR]) == 0
+
+    def test_dead_camera_source_not_stored(self) -> None:
+        cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
+        cp(*_drop_cameras(_make_fusion_batch(batch_size=2, num_boxes=5), [0]))
+        assert len(cp._database[CAR]) == 0
+
+    def test_dead_camera_not_seeing_object_still_stored(self) -> None:
+        # Camera 1 faces away from the objects (z > 0), so it being dropped
+        # does not affect their crops.
+        inputs, targets = _make_fusion_batch(batch_size=2, num_boxes=5, num_cameras=2)
+        for inp in inputs:
+            extrinsics = inp["extrinsics"].clone()
+            extrinsics[1, :3, :3] = torch.diag(torch.tensor([-1.0, 1.0, -1.0]))
+            inp["extrinsics"] = CameraExtrinsics(extrinsics)
+        cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
+        cp(*_drop_cameras((inputs, targets), [1]))
+        entries = cp._database[CAR]
+        assert len(entries) > 0
+        for entry in entries:
+            assert entry.camera_crops is not None
+            assert entry.camera_crops[0] is not None
+            assert entry.camera_crops[1] is None
+
+
 # Cross-modal
 class TestCrossModal:
     def test_lidar_only_works(self) -> None:
