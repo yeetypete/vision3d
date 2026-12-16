@@ -155,9 +155,9 @@ print(f"image-flipped boxes shape: {tuple(hflip_targets['boxes'].shape)}")
 # --------------------
 # vision3d transforms are designed to be chained together to build
 # advanced data-augmentation pipelines to be used during training.
-# The standard :class:`torchvision.transforms.v2.Compose` can run 3D
-# transforms alongside any tensor-aware torchvision image transform
-# imported through :mod:`vision3d.transforms.v2`.
+# ``Compose`` from :mod:`vision3d.transforms.v2` can run 3D transforms
+# alongside any tensor-aware torchvision image transform imported through
+# the same module.
 # torchvision image transforms see only the
 # :class:`~vision3d.tensors.CameraImages` tensor and leave 3D geometry
 # untouched, so mixing them is safe.
@@ -188,6 +188,25 @@ print(f"composed images: {tuple(c_inputs['images'].shape)}")
 print(f"composed boxes:  {tuple(c_targets['boxes'].shape)}")
 
 # %%
+# Some vision3d transforms must run before others. For example,
+# :class:`~vision3d.transforms.RangeFilter3D` must run after the spatial
+# transforms, which can move points and boxes out of its range. The
+# composition transforms in :mod:`vision3d.transforms.v2` reject such
+# pipelines on construction. Use
+# :func:`~vision3d.transforms.check_transform_order` to check a pipeline
+# built another way.
+
+try:
+    v2.Compose(
+        [
+            RangeFilter3D(point_cloud_range=(-50, -50, -5, 50, 50, 3)),
+            RandomRotate3D(angle_range=math.pi / 4, p=1.0),
+        ]
+    )
+except ValueError as e:
+    print(e)
+
+# %%
 # Cross-sample augmentation with CopyPaste3D
 # ------------------------------------------
 # :class:`~vision3d.transforms.CopyPaste3D` is an advanced augmentation
@@ -197,7 +216,9 @@ print(f"composed boxes:  {tuple(c_targets['boxes'].shape)}")
 # current one. Unlike single-sample transforms
 # :class:`~vision3d.transforms.CopyPaste3D`
 # operates on collated batches and reads from an internal object
-# database that grows lazily with each seen batch.
+# database that grows lazily with each seen batch. It must run before any
+# other transform, because it pastes objects in the frame of the scene they
+# came from.
 
 from torch.utils.data import DataLoader, Subset
 
