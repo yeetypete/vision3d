@@ -179,7 +179,7 @@ _CONTAINERS: dict[str, Callable[[list[Any]], nn.Module]] = {
     "Compose": v2.Compose,
     "RandomApply": v2.RandomApply,
     "RandomOrder": v2.RandomOrder,
-    "RandomChoice": lambda transforms: v2.RandomChoice([v2.Compose(transforms)]),
+    "RandomChoice": lambda transforms: v2.RandomChoice([tv_v2.Compose(transforms)]),
 }
 
 
