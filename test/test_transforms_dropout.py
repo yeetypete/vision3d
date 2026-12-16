@@ -14,6 +14,7 @@ from vision3d.transforms import (
     RandomLidarSectorDrop,
     RandomModalityDrop,
     Transform,
+    v2,
 )
 from vision3d.transforms._dropout import _has_data
 from vision3d.transforms.functional import (
@@ -412,6 +413,14 @@ class TestRandomModalityDrop:
         for _ in range(200):
             out = transform(transform(_bright_fusion_sample()))
             assert out["points"].shape[0] > 0 or not _dropped(out["images"]).all()
+
+    def test_dropped_cameras_stay_absent_after_normalize(self) -> None:
+        sample = RandomModalityDrop(weights={CameraImages: 1.0}, p=1.0)(
+            _bright_fusion_sample()
+        )
+        sample = v2.Normalize(mean=[0.5] * 3, std=[0.25] * 3)(sample)
+        out = RandomModalityDrop(weights={PointCloud3D: 1.0}, p=1.0)(sample)
+        assert out["points"] is sample["points"]
 
     @pytest.mark.parametrize(
         "weights",
