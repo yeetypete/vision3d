@@ -6,8 +6,13 @@ import pytest
 import torch
 from common_utils import ALL_BOX_FORMATS, box_at
 
-from vision3d.tensors import BoundingBox3DFormat, BoundingBoxes3D, PointCloud3D
-from vision3d.transforms import ObjectMinPointsFilter
+from vision3d.tensors import (
+    BoundingBox3DFormat,
+    BoundingBoxes3D,
+    CameraImages,
+    PointCloud3D,
+)
+from vision3d.transforms import ObjectMinPointsFilter, RandomModalityDrop
 
 
 def _sample(
@@ -100,11 +105,35 @@ def test_no_point_cloud_keeps_all_boxes() -> None:
     assert out["labels"].tolist() == [0, 1, 2]
 
 
-def test_empty_point_cloud_drops_all_boxes() -> None:
+def test_empty_point_cloud_keeps_all_boxes() -> None:
+    targets = _sample()[1]
     _, out = ObjectMinPointsFilter(1)(
-        {"points": PointCloud3D(torch.zeros(0, 4))}, _sample()[1]
+        {"points": PointCloud3D(torch.zeros(0, 4))}, targets
     )
-    assert out["boxes"].shape[0] == 0
+    assert torch.equal(out["boxes"], targets["boxes"])
+    assert out["labels"].tolist() == [0, 1, 2]
+
+
+def test_empty_lidar_filters_on_remaining_clouds() -> None:
+    # Lidar is empty, so only the radar point (inside box 1) counts.
+    inputs, targets = _sample()
+    inputs["points"] = PointCloud3D(inputs["points"][:0])
+    inputs["radar"] = PointCloud3D(torch.tensor([[10.2, 0, 0, 1]]))
+    _, out = ObjectMinPointsFilter(1)(inputs, targets)
+    assert out["labels"].tolist() == [1]
+
+
+def test_after_modality_drop_keeps_all_boxes() -> None:
+    inputs, targets = _sample()
+    sample = {
+        **inputs,
+        **targets,
+        "images": CameraImages(torch.rand(2, 3, 8, 8) + 0.1),
+    }
+    sample = RandomModalityDrop(weights={PointCloud3D: 1.0}, p=1.0)(sample)
+    assert sample["points"].shape[0] == 0
+    out = ObjectMinPointsFilter(1)(sample)
+    assert out["labels"].tolist() == [0, 1, 2]
 
 
 def test_no_boxes_passes_through() -> None:
