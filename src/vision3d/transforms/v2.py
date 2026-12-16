@@ -37,6 +37,11 @@ samples.
 To remove a transform from the refused set (after registering the
 necessary kernels), delete the entry from ``_REFUSED``.
 
+The composition transforms ``Compose``, ``RandomApply``, ``RandomChoice``,
+and ``RandomOrder`` also check on construction that vision3d transforms run
+in a valid order. See
+:func:`~vision3d.transforms.check_transform_order`.
+
 Flip-axis convention
 --------------------
 
@@ -56,10 +61,12 @@ World X-flip has no torchvision equivalent and stays in
 180 degree yaw rotation).
 """
 
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, override
 
 import torch
 import torchvision.transforms.v2 as _T
+from torch import nn
 from torch.utils._pytree import tree_flatten
 from torchvision.transforms.v2 import has_any
 from torchvision.transforms.v2.functional import is_pure_tensor
@@ -72,6 +79,8 @@ from vision3d.tensors import (
     GridMask3D,
     PointCloud3D,
 )
+
+from ._order import check_transform_order
 
 if TYPE_CHECKING:
     # Re-export torchvision's transform classes for static type-checking.
@@ -124,17 +133,11 @@ _REFUSAL_REASONS: dict[str, str] = {
 
 
 #: Torchvision v2 transforms forwarded without vision3d mixins. Conversion
-#: and user-defined transforms must not skip plain tensors, and the mixins
-#: have no effect on composition transforms.
+#: and user-defined transforms must not skip plain tensors.
 _UNWRAPPED: frozenset[str] = frozenset(
     {
         # Base class of every mirrored transform
         "Transform",
-        # Composition
-        "Compose",
-        "RandomApply",
-        "RandomChoice",
-        "RandomOrder",
         # Convert plain tensors
         "ToImage",
         "ToPILImage",
@@ -254,6 +257,63 @@ class _Refuse3DAwareMixin(_T.Transform):
         flat_inputs, _ = tree_flatten(inputs if len(inputs) > 1 else inputs[0])
         self.check_inputs(flat_inputs)
         return super().forward(*inputs)
+
+
+class Compose(_T.Compose):
+    """Compose transforms and check their order.
+
+    Same as :class:`torchvision.transforms.v2.Compose`, but raises a
+    :class:`ValueError` on construction if the transforms run in an order that
+    breaks the sample. See :func:`~vision3d.transforms.check_transform_order`.
+    """
+
+    def __init__(self, transforms: Sequence[Callable[..., Any]]) -> None:
+        super().__init__(transforms)
+        check_transform_order(self)
+
+
+class RandomApply(_T.RandomApply):
+    """Apply transforms with a given probability and check their order.
+
+    Same as :class:`torchvision.transforms.v2.RandomApply`, but raises a
+    :class:`ValueError` on construction if the transforms run in an order that
+    breaks the sample. See :func:`~vision3d.transforms.check_transform_order`.
+    """
+
+    def __init__(
+        self, transforms: Sequence[Callable[..., Any]] | nn.ModuleList, p: float = 0.5
+    ) -> None:
+        super().__init__(transforms, p=p)
+        check_transform_order(self)
+
+
+class RandomChoice(_T.RandomChoice):
+    """Apply one randomly picked transform and check the order in each.
+
+    Same as :class:`torchvision.transforms.v2.RandomChoice`, but raises a
+    :class:`ValueError` on construction if a transform runs nested transforms
+    in an order that breaks the sample. See
+    :func:`~vision3d.transforms.check_transform_order`.
+    """
+
+    def __init__(
+        self, transforms: Sequence[Callable[..., Any]], p: list[float] | None = None
+    ) -> None:
+        super().__init__(transforms, p=p)
+        check_transform_order(self)
+
+
+class RandomOrder(_T.RandomOrder):
+    """Apply transforms in a random order and check that any order is valid.
+
+    Same as :class:`torchvision.transforms.v2.RandomOrder`, but raises a
+    :class:`ValueError` on construction if two of the transforms must run in a
+    given order. See :func:`~vision3d.transforms.check_transform_order`.
+    """
+
+    def __init__(self, transforms: Sequence[Callable[..., Any]]) -> None:
+        super().__init__(transforms)
+        check_transform_order(self)
 
 
 #: Cache of wrapped transform classes by name.
