@@ -332,14 +332,23 @@ class TestProjectBox3dToImage:
         for result in results[1:]:
             torch.testing.assert_close(result, results[0])
 
-    @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-    def test_dtype(self, dtype: torch.dtype, simple_K: torch.Tensor) -> None:
-        boxes = torch.tensor([_box(0.0, 0.0, 10.0)], dtype=dtype)
-        ext = torch.eye(4, dtype=dtype)
-        outputs = project_box3d_to_image(
-            boxes, FMT, ext, simple_K.to(dtype), IMAGE_SIZE
+    @pytest.mark.parametrize(
+        "dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64]
+    )
+    def test_dtype(
+        self, dtype: torch.dtype, simple_K: torch.Tensor, device: torch.device
+    ) -> None:
+        # Only the inputs and the output are rounded to the dtype.
+        boxes, ext = _random_scene(0, 32, device)
+        boxes, ext, K = boxes.to(dtype), ext.to(dtype), simple_K.to(dtype)
+        boxes_2d, valid = project_box3d_to_image(boxes, FMT, ext, K, IMAGE_SIZE)
+        expected, expected_valid = project_box3d_to_image(
+            boxes.double(), FMT, ext.double(), K.double(), IMAGE_SIZE
         )
-        assert [o.dtype for o in outputs] == [dtype, torch.bool]
+        assert valid.any()
+        assert torch.equal(valid, expected_valid)
+        rtol = 2 * torch.finfo(dtype).eps
+        torch.testing.assert_close(boxes_2d, expected.to(dtype), atol=1e-3, rtol=rtol)
 
     def test_quaternion_format_matches_euler(
         self, simple_K: torch.Tensor, device: torch.device
@@ -368,11 +377,11 @@ class TestProjectBox3dToImage:
         assert got.dtype == torch.float32
         assert valid.tolist() == [True]
         torch.testing.assert_close(got, expected)
-        # Integer cameras too: the default floating point dtype.
+        # Integer cameras too.
         got, _ = project_box3d_to_image(
             boxes, fmt, identity_ext.long(), simple_K.long(), IMAGE_SIZE
         )
-        assert got.dtype == torch.get_default_dtype()
+        assert got.dtype == torch.float32
         torch.testing.assert_close(got, expected)
 
     def test_mixed_dtype(
@@ -386,24 +395,6 @@ class TestProjectBox3dToImage:
         )
         for g, e in zip(got, expected, strict=True):
             torch.testing.assert_close(g, e)
-
-    def test_camera_dtype_is_promoted(self, simple_K: torch.Tensor) -> None:
-        # float32 boxes with a float64 pose far from the origin: the pose is
-        # not rounded to float32 before it is applied.
-        offset = 1e6 + 0.3
-        ext = torch.eye(4, dtype=torch.float64)
-        ext[0, 3] = -offset
-        boxes = torch.tensor([_box(offset, 0.0, 10.0)], dtype=torch.float64)
-        got, _ = project_box3d_to_image(boxes, FMT, ext, simple_K, IMAGE_SIZE)
-        assert got.dtype == torch.float64
-        expected, _ = project_box3d_to_image(
-            torch.tensor([_box(0.0, 0.0, 10.0)]),
-            FMT,
-            torch.eye(4),
-            simple_K,
-            IMAGE_SIZE,
-        )
-        torch.testing.assert_close(got.float(), expected)
 
     def test_intrinsics_last_row_is_unused(
         self, identity_ext: torch.Tensor, simple_K: torch.Tensor

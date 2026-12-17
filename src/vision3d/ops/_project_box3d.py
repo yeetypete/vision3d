@@ -107,10 +107,10 @@ def _promote(
 
     Returns:
         ``(boxes, extrinsics, intrinsics, out_dtype)``: the inputs in the
-        promoted floating point dtype of all three, with the camera batch
-        dimensions broadcast against each other; and the dtype of the
-        outputs, which is that of ``boxes`` when it is floating point and the
-        promoted dtype otherwise.
+        promoted dtype of all three, at least single precision, with the
+        camera batch dimensions broadcast against each other; and the dtype
+        of the outputs, which is that of ``boxes`` when it is floating point
+        and the promoted dtype otherwise.
 
     Raises:
         ValueError: If ``boxes`` is not ``[N, K]``, ``extrinsics`` is not
@@ -133,11 +133,10 @@ def _promote(
             f"{list(intrinsics.shape[:-2])} do not broadcast"
         )
         raise ValueError(msg) from e
-    dtype = torch.promote_types(
-        torch.promote_types(boxes.dtype, extrinsics.dtype), intrinsics.dtype
-    )
-    if not dtype.is_floating_point:
-        dtype = torch.get_default_dtype()
+    # Half precision is too coarse for pixel coordinates.
+    dtype = torch.float32
+    for tensor in (boxes, extrinsics, intrinsics):
+        dtype = torch.promote_types(dtype, tensor.dtype)
     out_dtype = boxes.dtype if boxes.dtype.is_floating_point else dtype
     return (
         boxes.to(dtype),
