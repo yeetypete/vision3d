@@ -4,6 +4,7 @@ import torch
 from torch import Tensor
 
 from vision3d.tensors import BoundingBox3DFormat
+from vision3d.tensors._camera import _check_image_size
 
 from ._box3d_corners import box3d_corners
 
@@ -54,11 +55,13 @@ def project_box3d_to_image(
         :class:`~vision3d.tensors.CameraIntrinsics`.
 
     Raises:
-        ValueError: If ``near`` is not positive, or the camera matrices do not
-            have the shapes above or do not broadcast.
+        ValueError: If ``near`` is not positive, ``image_size`` is not a tuple
+            of two positive ints, or the camera matrices do not have the
+            shapes above or do not broadcast.
     """
     if near <= 0:
         raise ValueError(f"near must be positive, got {near}")
+    _check_image_size(image_size)
     boxes, extrinsics, intrinsics, out_dtype = _promote(boxes, extrinsics, intrinsics)
     height, width = image_size
 

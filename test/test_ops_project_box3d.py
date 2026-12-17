@@ -526,3 +526,11 @@ class TestProjectBox3dToImage:
             project_box3d_to_image(
                 torch.zeros(1, 9), FMT, identity_ext, simple_K, IMAGE_SIZE, near=0.0
             )
+
+    def test_rejects_bad_image_size(
+        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        with pytest.raises(ValueError, match="image_size"):
+            project_box3d_to_image(
+                torch.zeros(1, 9), FMT, identity_ext, simple_K, (0, 640)
+            )
