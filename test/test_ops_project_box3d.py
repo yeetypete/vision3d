@@ -261,9 +261,7 @@ class TestProjectBox3dToImage:
             torch.tensor([box]), FMT, identity_ext, simple_K, IMAGE_SIZE
         )
         assert valid.tolist() == [True]
-        torch.testing.assert_close(
-            boxes_2d[0], torch.tensor(expected), atol=1e-3, rtol=0
-        )
+        torch.testing.assert_close(boxes_2d[0], torch.tensor(expected))
 
     @pytest.mark.parametrize("seed", range(2))
     def test_matches_reference(self, seed: int, device: torch.device) -> None:
@@ -311,7 +309,7 @@ class TestProjectBox3dToImage:
             for box in boxes
         ]
         for got, expected in zip(batched, map(torch.cat, zip(*rows)), strict=True):
-            torch.testing.assert_close(got, expected, atol=1e-3, rtol=1e-5)
+            torch.testing.assert_close(got, expected)
         assert batched[1].any()
         assert not batched[1].all()
 
