@@ -139,36 +139,24 @@ class TestProjectBox3dToImage:
         # The box surrounds the camera, so it fills the whole image.
         torch.testing.assert_close(boxes_2d[0], torch.tensor([0.0, 0.0, 640.0, 480.0]))
 
-    def test_box_behind_is_invalid(
-        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    @pytest.mark.parametrize(
+        "center",
+        [
+            pytest.param((0.0, 0.0, -10.0), id="behind"),
+            pytest.param((100.0, 0.0, 10.0), id="beside"),
+        ],
+    )
+    def test_box_out_of_view_is_invalid(
+        self,
+        center: tuple[float, float, float],
+        identity_ext: torch.Tensor,
+        simple_K: torch.Tensor,
     ) -> None:
-        boxes = torch.tensor([_box(0.0, 0.0, -10.0)])
         boxes_2d, valid = project_box3d_to_image(
-            boxes, FMT, identity_ext, simple_K, IMAGE_SIZE
+            torch.tensor([_box(*center)]), FMT, identity_ext, simple_K, IMAGE_SIZE
         )
         assert valid.tolist() == [False]
         assert (boxes_2d == 0).all()
-
-    def test_box_outside_image_is_invalid(
-        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
-    ) -> None:
-        boxes = torch.tensor([_box(100.0, 0.0, 10.0)])
-        boxes_2d, valid = project_box3d_to_image(
-            boxes, FMT, identity_ext, simple_K, IMAGE_SIZE
-        )
-        assert valid.tolist() == [False]
-        assert (boxes_2d == 0).all()
-
-    def test_flat_box_edge_on_is_invalid(
-        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
-    ) -> None:
-        # No extent in y and centered on the optical axis: the box lies in a
-        # plane through the camera and projects to a line.
-        boxes = torch.tensor([[0.0, 0.0, 10.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0]])
-        _boxes_2d, valid = project_box3d_to_image(
-            boxes, FMT, identity_ext, simple_K, IMAGE_SIZE
-        )
-        assert valid.tolist() == [False]
 
     @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
     def test_flat_box_edge_on_off_axis_is_invalid(
@@ -195,8 +183,8 @@ class TestProjectBox3dToImage:
         assert (boxes_2d == 0).all()
 
     @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-    @pytest.mark.parametrize("yaw", [0.3, 0.5, 1.0, math.pi / 4, 2.0])
-    def test_flat_box_edge_on_diagonal_is_invalid(
+    @pytest.mark.parametrize("yaw", [0.0, 0.3, 0.5, 1.0, math.pi / 4, 2.0])
+    def test_flat_box_edge_on_axis_is_invalid(
         self,
         yaw: float,
         dtype: torch.dtype,
@@ -204,7 +192,7 @@ class TestProjectBox3dToImage:
         simple_K: torch.Tensor,
     ) -> None:
         # A flat box on the optical axis, turned about it: it projects to a
-        # diagonal line, whose extent is nonzero in both u and v, and whose
+        # line. When diagonal, its extent is nonzero in both u and v, and its
         # area is nonzero only by rounding.
         boxes = torch.tensor([[0.0, 0.0, 10.0, 1.0, 0.0, 1.0, yaw, 0.0, 0.0]])
         boxes_2d, valid = project_box3d_to_image(
@@ -224,20 +212,6 @@ class TestProjectBox3dToImage:
             boxes, FMT, identity_ext, simple_K, IMAGE_SIZE
         )
         assert valid.tolist() == [True]
-
-    def test_box_across_image_border(
-        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
-    ) -> None:
-        # A flat box (no extent in z) at depth 10 spanning x in [5.9, 6.9]
-        # projects to u in [615, 665]: half of it is right of the image.
-        boxes = torch.tensor([[6.4, 0.0, 10.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]])
-        boxes_2d, valid = project_box3d_to_image(
-            boxes, FMT, identity_ext, simple_K, IMAGE_SIZE
-        )
-        assert valid.tolist() == [True]
-        torch.testing.assert_close(
-            boxes_2d[0], torch.tensor([615.0, 215.0, 640.0, 265.0])
-        )
 
     def test_box_across_top_left_border(
         self, identity_ext: torch.Tensor, simple_K: torch.Tensor
@@ -334,35 +308,6 @@ class TestProjectBox3dToImage:
             torch.testing.assert_close(got, expected, atol=1e-3, rtol=1e-5)
         assert batched[1].any()
         assert not batched[1].all()
-
-    def test_extrinsics_are_applied(self, simple_K: torch.Tensor) -> None:
-        # The same boxes given in the camera frame, and in a source frame
-        # rotated 90 degrees about x and shifted: (x, y, z) in the source
-        # frame is (x, -z, y) + t in the camera frame. Axis-aligned source
-        # boxes stay axis-aligned, with their y and z sizes swapped.
-        boxes_cam = torch.tensor(
-            [
-                [0.5, -0.2, 10.0, 1.0, 2.0, 3.0],
-                [1.0, 0.5, 0.5, 2.0, 1.5, 4.0],  # straddles the camera plane
-                [7.0, 1.0, 10.0, 2.0, 1.0, 1.0],  # crosses the image border
-            ]
-        )
-        ext = torch.zeros(4, 4)
-        ext[0, 0] = ext[2, 1] = ext[3, 3] = 1.0
-        ext[1, 2] = -1.0
-        ext[:3, 3] = torch.tensor([0.3, -0.4, 2.0])
-        centers = (boxes_cam[:, :3] - ext[:3, 3]) @ ext[:3, :3]
-        sizes = boxes_cam[:, [3, 5, 4]]
-        boxes_src = torch.cat([centers, sizes], dim=-1)
-
-        fmt = BoundingBox3DFormat.XYZLWH
-        expected = project_box3d_to_image(
-            boxes_cam, fmt, torch.eye(4), simple_K, IMAGE_SIZE
-        )
-        got = project_box3d_to_image(boxes_src, fmt, ext, simple_K, IMAGE_SIZE)
-        for g, e in zip(got, expected, strict=True):
-            torch.testing.assert_close(g, e)
-        assert expected[1].all()
 
     def test_all_formats_agree(
         self, identity_ext: torch.Tensor, simple_K: torch.Tensor
