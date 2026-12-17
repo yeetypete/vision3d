@@ -29,56 +29,29 @@ def project_box3d_to_image(
 ) -> tuple[Tensor, Tensor]:
     """Project 3D bounding boxes to axis-aligned 2D boxes in an image.
 
-    Projecting the 8 corners with :func:`project_to_image` and taking their
-    extent fails in two ways: corners behind the camera have no pixel
-    coordinates, and clamping the extent to the image overestimates the
-    visible part of a box that crosses an image corner at an angle. This op
-    instead clips each box face to the field of view of the camera and at the
-    plane ``z = near`` in the camera frame, then projects it. The result is
-    the exact 2D extent of the visible part of the box.
+    Each 2D box is the exact extent of the visible part of a 3D box: the part
+    inside the image and in front of the camera. Occlusion is not considered.
 
-    The field of view is the pyramid from the camera center through the image
-    borders. The camera frame follows :func:`project_to_image`: ``z`` is the
-    depth along the optical axis, and ``x`` and ``y`` map to image ``u``
-    (right) and ``v`` (down) through the intrinsics. Pixel coordinates follow
-    the convention of :class:`~vision3d.tensors.CameraIntrinsics`: the image
-    spans from ``(0, 0)`` at its top-left corner to ``(width, height)`` at
-    its bottom-right corner.
-
-    The camera is a pinhole without lens distortion, as in
-    :func:`project_to_image`. A distorted image bends straight box edges, so
-    rectify such images first.
+    The cameras are pinhole cameras without lens distortion. Rectify distorted
+    images first.
 
     Args:
         boxes: 3D bounding boxes in the source frame ``[N, K]``.
         format: Format of the bounding boxes.
-        extrinsics: Source-to-camera transformations ``[..., 4, 4]``, such
-            as the ``[C, 4, 4]`` :class:`~vision3d.tensors.CameraExtrinsics`
-            of ``C`` cameras.
+        extrinsics: Source-to-camera transformations ``[..., 4, 4]``.
         intrinsics: Camera intrinsic matrices ``[..., 3, 3]``. Their batch
-            dimensions broadcast with those of ``extrinsics``. As in
-            :func:`project_to_image`, pixel coordinates are divided by the
-            camera-frame depth, so the last row is not used.
+            dimensions broadcast with those of ``extrinsics``.
         image_size: Image height and width in pixels as ``(height, width)``,
             shared by all cameras.
-        near: Camera-frame depth of the clipping plane, in the units of the
-            extrinsics. Must be positive. The field of view already excludes
-            everything behind the camera, so the result converges as ``near``
-            goes to zero and the default only avoids dividing by a zero
-            depth. Raise it to ignore the parts of a box closer than the
-            camera can see.
+        near: Minimum camera-frame depth of the visible part of a box, in the
+            units of the extrinsics. Must be positive.
 
     Returns:
-        ``(boxes_2d, valid)`` where ``boxes_2d`` ``[..., N, 4]`` is the extent
-        of the visible part of each box in each camera in ``(x1, y1, x2, y2)``
-        pixel coordinates, and ``valid`` ``[..., N]`` is false when no area of
-        the box is visible, that is in front of the clipping plane and inside
-        the image, up to rounding. This includes a flat box seen edge-on. The
-        ``boxes_2d`` row of a box that is not valid is zero. ``boxes_2d`` has
-        the dtype of floating point ``boxes``; integer boxes give the promoted
-        floating point dtype of the inputs. The leading dimensions ``...`` are
-        the broadcast batch dimensions of the cameras, none for a single
-        camera.
+        ``(boxes_2d, valid)`` where ``boxes_2d`` ``[..., N, 4]`` are the 2D
+        boxes in each camera as ``(x1, y1, x2, y2)`` pixel coordinates, and
+        ``valid`` ``[..., N]`` is false for boxes with no visible area, whose
+        ``boxes_2d`` are zero. Pixel coordinates follow the convention of
+        :class:`~vision3d.tensors.CameraIntrinsics`.
 
     Raises:
         ValueError: If ``near`` is not positive, or the camera matrices do not
@@ -93,6 +66,9 @@ def project_box3d_to_image(
     empty = torch.zeros(polygons.shape[:-2], dtype=torch.bool, device=boxes.device)
     for normal in _fov_planes(intrinsics, image_size):
         polygons, empty = _clip_polygons(polygons, empty, normal, 0.0)
+
+    # The field of view already excludes everything behind the camera; this
+    # only avoids dividing by a zero depth.
     normal_near = torch.tensor([0.0, 0.0, 1.0], dtype=boxes.dtype, device=boxes.device)
     polygons, empty = _clip_polygons(polygons, empty, normal_near, -near)
 
