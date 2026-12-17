@@ -140,6 +140,31 @@ class TestProjectBox3dToImage:
         torch.testing.assert_close(boxes_2d[0], torch.tensor([0.0, 0.0, 640.0, 480.0]))
 
     @pytest.mark.parametrize(
+        "angles",
+        [
+            pytest.param((0.0, 0.0, 0.0), id="z+"),
+            pytest.param((0.0, math.pi, 0.0), id="z-"),
+            pytest.param((0.0, -math.pi / 2, 0.0), id="x+"),
+            pytest.param((0.0, math.pi / 2, 0.0), id="x-"),
+            pytest.param((0.0, 0.0, math.pi / 2), id="y+"),
+            pytest.param((0.0, 0.0, -math.pi / 2), id="y-"),
+        ],
+    )
+    def test_each_face_is_visible(
+        self,
+        angles: tuple[float, float, float],
+        identity_ext: torch.Tensor,
+        simple_K: torch.Tensor,
+    ) -> None:
+        # From inside the box the camera sees only one face, without its edges.
+        boxes = torch.tensor([[0.0, 0.0, 0.0, 4.0, 4.0, 4.0, *angles]])
+        boxes_2d, valid = project_box3d_to_image(
+            boxes, FMT, identity_ext, simple_K, IMAGE_SIZE
+        )
+        assert valid.tolist() == [True]
+        torch.testing.assert_close(boxes_2d[0], torch.tensor([0.0, 0.0, 640.0, 480.0]))
+
+    @pytest.mark.parametrize(
         "center",
         [
             pytest.param((0.0, 0.0, -10.0), id="behind"),
@@ -265,7 +290,8 @@ class TestProjectBox3dToImage:
         near = 0.5
         image_size = (120, 160)
         intrinsics = torch.tensor(
-            [[100.0, 0.0, 80.0], [0.0, 100.0, 60.0], [0.0, 0.0, 1.0]]
+            # Skewed, with an off-center principal point.
+            [[100.0, 5.0, 70.0], [0.0, 90.0, 50.0], [0.0, 0.0, 1.0]]
         )
         boxes, ext = _random_scene(seed, 32, device)
         boxes_2d, valid = project_box3d_to_image(
