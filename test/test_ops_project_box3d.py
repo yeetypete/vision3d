@@ -1,8 +1,10 @@
 """Tests for project_box3d_to_image op."""
 
+import itertools
 import math
 
 import pytest
+import shapely
 import torch
 
 from vision3d.ops import (
@@ -15,12 +17,6 @@ from vision3d.tensors import BoundingBox3DFormat
 
 FMT = BoundingBox3DFormat.XYZLWHYPR
 IMAGE_SIZE = (480, 640)
-
-# Local corner signs in the order of ``box3d_corners``.
-_CORNER_SIGNS = (
-    (-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1),
-    (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1),
-)  # fmt: skip
 
 
 @pytest.fixture
@@ -82,92 +78,35 @@ def _random_scene_cpu(seed: int, n: int) -> tuple[torch.Tensor, torch.Tensor]:
     return boxes, ext
 
 
-def _convex_hull(points: list[list[float]]) -> list[list[float]]:
-    """Convex hull by Andrew's monotone chain.
-
-    Returns:
-        Hull vertices, counterclockwise in (u, v), without collinear points.
-    """
-    points = sorted(points)
-
-    def turn(o: list[float], a: list[float], b: list[float]) -> float:
-        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-
-    lower: list[list[float]] = []
-    upper: list[list[float]] = []
-    for chain, ordered in ((lower, points), (upper, reversed(points))):
-        for p in ordered:
-            while len(chain) >= 2 and turn(chain[-2], chain[-1], p) <= 0:
-                chain.pop()
-            chain.append(p)
-    return lower[:-1] + upper[:-1]
-
-
 def _reference(
     box: torch.Tensor,
     ext: torch.Tensor,
     intrinsics: torch.Tensor,
     image_size: tuple[int, int],
     near: float,
-) -> list[float] | None:
-    """Brute-force extent of the visible part of one box.
+) -> tuple[float, ...] | None:
+    """Extent of the visible part of one box by polygon intersection.
 
     The projected box is the convex hull of the corners in front of the plane
-    ``z = near`` and the points where the box edges cross it. The extent of
-    its visible part is that of the vertices of its intersection with the
-    image: hull vertices inside the image, hull edge crossings of the image
-    border, and image corners inside the hull.
+    ``z = near`` and the points where the segments between corners cross it.
 
     Returns:
-        The extent, or ``None`` when no part of the hull is in the image.
+        The extent, or ``None`` when no area of the hull is in the image.
     """
     corners = box3d_corners(box[None], FMT)[0]
-    signs = torch.tensor(_CORNER_SIGNS, dtype=corners.dtype, device=corners.device)
-    # Box edges join the corners whose local signs differ in one coordinate.
-    edges = [
-        (i, j) for i in range(8) for j in range(i) if (signs[i] != signs[j]).sum() == 1
-    ]
-    assert len(edges) == 12
-
     _uv, depth = project_to_image(corners, ext, intrinsics)
-    points = [corners[i] for i in range(8) if depth[i] >= near]
-    for i, j in edges:
+    points = list(corners[depth >= near])
+    for i, j in itertools.combinations(range(8), 2):
         if (depth[i] - near) * (depth[j] - near) < 0:
             s = (near - depth[i]) / (depth[j] - depth[i])
             points.append(corners[i] + s * (corners[j] - corners[i]))
     if not points:
         return None
     uv, _depth = project_to_image(torch.stack(points), ext, intrinsics)
-    hull = _convex_hull(uv.tolist())
-    if len(hull) < 3:
-        return None
-
     height, width = image_size
-
-    def in_hull(p: list[float]) -> bool:
-        return all(
-            (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) >= 0
-            for a, b in zip(hull, hull[1:] + hull[:1], strict=True)
-        )
-
-    vertices = [p for p in hull if 0 <= p[0] <= width and 0 <= p[1] <= height]
-    for a, b in zip(hull, hull[1:] + hull[:1], strict=True):
-        for axis, bound, limit in (
-            (0, 0, height),
-            (0, width, height),
-            (1, 0, width),
-            (1, height, width),
-        ):
-            if (a[axis] - bound) * (b[axis] - bound) < 0:
-                s = (bound - a[axis]) / (b[axis] - a[axis])
-                other = a[1 - axis] + s * (b[1 - axis] - a[1 - axis])
-                if 0 <= other <= limit:
-                    vertices.append([bound, other] if axis == 0 else [other, bound])
-    vertices += [[u, v] for u in (0, width) for v in (0, height) if in_hull([u, v])]
-    if not vertices:
-        return None
-    us, vs = zip(*vertices, strict=True)
-    return [min(us), min(vs), max(us), max(vs)]
+    hull = shapely.MultiPoint(uv.tolist()).convex_hull
+    visible = hull.intersection(shapely.box(0, 0, width, height))
+    return visible.bounds if visible.area > 0 else None
 
 
 class TestProjectBox3dToImage:
