@@ -1144,10 +1144,7 @@ class CopyPaste3D(Transform):
                 # Depth-aware occlusion: subtract closer existing boxes
                 paste_depth = float(paste_depths[idx_int].item())
                 for e_idx in range(len(existing_masks)):
-                    if (
-                        existing_depths[e_idx] <= 0
-                        or existing_depths[e_idx] >= paste_depth
-                    ):
+                    if existing_depths[e_idx] >= paste_depth:
                         continue
                     e_result = existing_masks[e_idx]
                     if e_result is None:

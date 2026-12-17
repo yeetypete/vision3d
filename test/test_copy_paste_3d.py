@@ -677,6 +677,27 @@ class TestCameraPaste:
             assert is_scene.any(), "Original pixels should remain"
             assert (is_paste | is_scene).all()
 
+    def test_object_centered_behind_camera_occludes(self) -> None:
+        # The scene object reaches from behind the camera to z = 2 and fills the
+        # left half of the image. The pasted object at z = 10 is centered.
+        def make_batch(box: list[float], label: int, fill: float) -> _Batch:
+            inputs, targets = _make_camera_batch(
+                batch_size=1, num_boxes=1, labels=[label], image_fill=fill
+            )
+            fmt = BoundingBox3DFormat.XYZLWHY
+            targets[0]["boxes"] = BoundingBoxes3D([box], format=fmt)
+            return inputs, targets
+
+        cp = CopyPaste3D(target_counts={CAR: 1})
+        cp(*make_batch([0.0, 0.0, 10.0, 1.0, 1.0, 1.0, 0.0], CAR, _PASTE_FILL))
+        outputs, targets = cp(
+            *make_batch([-2.0, 0.0, -0.5, 4.0, 6.0, 5.0, 0.0], PED, _SCENE_FILL)
+        )
+        assert targets[0]["labels"].tolist() == [PED, CAR]
+        is_paste = outputs[0]["images"][0, 0] > _PASTE_FILL - _FILL_TOL
+        assert is_paste[:, 321:].any()
+        assert not is_paste[:, :320].any()
+
     def test_does_not_mutate_input_images(self) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         cp(*_make_fusion_batch(batch_size=2, num_boxes=3, image_fill=_PASTE_FILL))
