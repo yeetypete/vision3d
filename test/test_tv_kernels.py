@@ -130,12 +130,14 @@ class TestNormalize:
     def test_zero_pixels_in_live_camera_normalized(
         self, camera_images: CameraImages
     ) -> None:
+        mean, std = 0.5, 0.25
         images = camera_images.clone()
         images[0, :, :10] = 0
-        output = v2.Normalize(mean=[0.5] * 3, std=[0.5] * 3)(images)
+        output = v2.Normalize(mean=[mean] * 3, std=[std] * 3)(images)
+        expected = (0.0 - mean) / std
         torch.testing.assert_close(
             output[0, :, :10].as_subclass(torch.Tensor),
-            torch.full_like(images[0, :, :10].as_subclass(torch.Tensor), -1.0),
+            torch.full_like(images[0, :, :10].as_subclass(torch.Tensor), expected),
         )
 
     def test_inplace_keeps_dropped_cameras_zero(
