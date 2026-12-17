@@ -4,6 +4,7 @@ import math
 
 import pytest
 import torch
+from common_utils import make_camera_scene, make_cube
 
 from vision3d.ops import (
     box3d_convert,
@@ -21,65 +22,6 @@ _CORNER_SIGNS = (
     (-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1),
     (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1),
 )  # fmt: skip
-
-
-@pytest.fixture
-def identity_ext() -> torch.Tensor:
-    return torch.eye(4)
-
-
-@pytest.fixture
-def simple_K() -> torch.Tensor:
-    K = torch.eye(3)
-    K[0, 0] = 500.0  # fx
-    K[1, 1] = 500.0  # fy
-    K[0, 2] = 320.0  # cx
-    K[1, 2] = 240.0  # cy
-    return K
-
-
-def _box(x: float, y: float, z: float, size: float = 1.0) -> list[float]:
-    return [x, y, z, size, size, size, 0.0, 0.0, 0.0]
-
-
-def _random_scene(
-    seed: int, n: int, device: torch.device
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Random 9-DoF boxes around a camera, and a random source-to-camera pose.
-
-    The boxes are drawn in the camera frame, so that many are in front of,
-    behind, straddling, or beside the camera, then moved to the source frame.
-
-    Returns:
-        ``(boxes, extrinsics)`` with boxes ``[n, 9]`` in ``XYZLWHYPR``.
-    """
-    with torch.device("cpu"):
-        boxes, ext = _random_scene_cpu(seed, n)
-    return boxes.to(device), ext.to(device)
-
-
-def _random_scene_cpu(seed: int, n: int) -> tuple[torch.Tensor, torch.Tensor]:
-    g = torch.Generator().manual_seed(seed)
-
-    def uniform(low: float, high: float, *shape: int) -> torch.Tensor:
-        return low + (high - low) * torch.rand(*shape, generator=g)
-
-    rot_vec = uniform(-math.pi, math.pi, 3)
-    skew = torch.zeros(3, 3)
-    skew[0, 1], skew[0, 2], skew[1, 2] = -rot_vec[2], rot_vec[1], -rot_vec[0]
-    rot = torch.linalg.matrix_exp(skew - skew.T)
-    ext = torch.eye(4)
-    ext[:3, :3] = rot
-    ext[:3, 3] = uniform(-2.0, 2.0, 3)
-
-    centers_cam = torch.stack(
-        [uniform(-8, 8, n), uniform(-6, 6, n), uniform(-3, 12, n)], dim=-1
-    )
-    centers = (centers_cam - ext[:3, 3]) @ rot  # camera to source frame
-    boxes = torch.cat(
-        [centers, uniform(0.3, 5.0, n, 3), uniform(-math.pi, math.pi, n, 3)], dim=-1
-    )
-    return boxes, ext
 
 
 def _reference(
@@ -118,14 +60,14 @@ class TestBox3dTruncation:
     def test_box_behind_is_one(
         self, identity_ext: torch.Tensor, simple_K: torch.Tensor
     ) -> None:
-        boxes = torch.tensor([_box(0.0, 0.0, -10.0)])
+        boxes = torch.tensor([make_cube(0.0, 0.0, -10.0)])
         truncation = box3d_truncation(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
         assert truncation.tolist() == [1.0]
 
     def test_box_outside_image_is_one(
         self, identity_ext: torch.Tensor, simple_K: torch.Tensor
     ) -> None:
-        boxes = torch.tensor([_box(100.0, 0.0, 10.0)])
+        boxes = torch.tensor([make_cube(100.0, 0.0, 10.0)])
         truncation = box3d_truncation(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
         assert truncation.tolist() == [1.0]
 
@@ -135,7 +77,7 @@ class TestBox3dTruncation:
         # Centered on the camera: the part in view is the field-of-view
         # pyramid cut off by the far face, z <= 2 within |x| <= 0.64 z and
         # |y| <= 0.48 z, of volume 4 * 0.64 * 0.48 * 8 / 3, out of 64.
-        boxes = torch.tensor([_box(0.0, 0.0, 0.0, size=4.0)])
+        boxes = torch.tensor([make_cube(0.0, 0.0, 0.0, size=4.0)])
         truncation = box3d_truncation(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
         expected = 1 - 4 * 0.64 * 0.48 * 8 / 3 / 64
         torch.testing.assert_close(truncation, torch.tensor([expected]))
@@ -248,7 +190,7 @@ class TestBox3dTruncation:
         intrinsics = torch.tensor(
             [[100.0, 0.0, 80.0], [0.0, 100.0, 60.0], [0.0, 0.0, 1.0]]
         )
-        boxes, ext = _random_scene(seed, 48, device)
+        boxes, ext = make_camera_scene(seed, 48, device)
         truncation = box3d_truncation(boxes, FMT, ext, intrinsics, image_size)
 
         partial = 0
@@ -264,7 +206,7 @@ class TestBox3dTruncation:
     def test_rows_are_independent(
         self, simple_K: torch.Tensor, device: torch.device
     ) -> None:
-        boxes, ext = _random_scene(0, 32, device)
+        boxes, ext = make_camera_scene(0, 32, device)
         boxes = torch.cat([boxes, torch.zeros(1, 9)])  # degenerate point box
         batched = box3d_truncation(boxes, FMT, ext, simple_K, IMAGE_SIZE)
         rows = torch.cat(
@@ -328,7 +270,7 @@ class TestBox3dTruncation:
         self, dtype: torch.dtype, simple_K: torch.Tensor, device: torch.device
     ) -> None:
         # Only the inputs and the output are rounded to the dtype.
-        boxes, ext = _random_scene(0, 32, device)
+        boxes, ext = make_camera_scene(0, 32, device)
         boxes, ext, K = boxes.to(dtype), ext.to(dtype), simple_K.to(dtype)
         truncation = box3d_truncation(boxes, FMT, ext, K, IMAGE_SIZE)
         expected = box3d_truncation(
@@ -340,7 +282,7 @@ class TestBox3dTruncation:
     def test_quaternion_format_matches_euler(
         self, simple_K: torch.Tensor, device: torch.device
     ) -> None:
-        boxes, ext = _random_scene(0, 64, device)
+        boxes, ext = make_camera_scene(0, 64, device)
         boxes_q = box3d_convert(boxes, FMT, BoundingBox3DFormat.XYZLWHQ)
         expected = box3d_truncation(boxes, FMT, ext, simple_K, IMAGE_SIZE)
         got = box3d_truncation(
@@ -431,8 +373,8 @@ class TestBox3dTruncation:
         self, simple_K: torch.Tensor, device: torch.device
     ) -> None:
         # Each camera gives the result of the op with it alone.
-        boxes, _ext = _random_scene(0, 32, device)
-        ext = torch.stack([_random_scene(seed, 1, device)[1] for seed in range(6)])
+        boxes, _ext = make_camera_scene(0, 32, device)
+        ext = torch.stack([make_camera_scene(seed, 1, device)[1] for seed in range(6)])
         K = simple_K.expand(6, 3, 3).clone()
         K[::2, :2] *= 0.5  # half the cameras with another focal length
         truncation = box3d_truncation(
@@ -448,8 +390,8 @@ class TestBox3dTruncation:
         self, simple_K: torch.Tensor, device: torch.device
     ) -> None:
         # One set of intrinsics shared by several extrinsics.
-        boxes, _ext = _random_scene(0, 8, device)
-        ext = torch.stack([_random_scene(seed, 1, device)[1] for seed in range(3)])
+        boxes, _ext = make_camera_scene(0, 8, device)
+        ext = torch.stack([make_camera_scene(seed, 1, device)[1] for seed in range(3)])
         got = box3d_truncation(boxes, FMT, ext, simple_K, IMAGE_SIZE)
         expected = box3d_truncation(
             boxes, FMT, ext, simple_K.expand(3, 3, 3), IMAGE_SIZE
@@ -475,7 +417,7 @@ class TestBox3dTruncation:
         self, identity_ext: torch.Tensor, simple_K: torch.Tensor
     ) -> None:
         # float64 boxes (common from numpy) with float32 camera matrices.
-        boxes = torch.tensor([_box(1.0, 0.0, 0.5, size=2.0)], dtype=torch.float64)
+        boxes = torch.tensor([make_cube(1.0, 0.0, 0.5, size=2.0)], dtype=torch.float64)
         got = box3d_truncation(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
         expected = box3d_truncation(
             boxes, FMT, identity_ext.double(), simple_K.double(), IMAGE_SIZE
@@ -508,7 +450,7 @@ class TestBox3dTruncation:
     def test_torch_compile(
         self, batched: bool, identity_ext: torch.Tensor, simple_K: torch.Tensor
     ) -> None:
-        boxes, ext = _random_scene(1, 16, identity_ext.device)
+        boxes, ext = make_camera_scene(1, 16, identity_ext.device)
         if batched:
             ext = torch.stack([ext, identity_ext])
         compiled = torch.compile(box3d_truncation, fullgraph=True)

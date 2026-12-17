@@ -277,6 +277,55 @@ def make_fusion_sample(
     }
 
 
+def make_cube(x: float, y: float, z: float, size: float = 1.0) -> list[float]:
+    """Axis-aligned cube in ``XYZLWHYPR``.
+
+    Returns:
+        The box parameters.
+    """
+    return [x, y, z, size, size, size, 0.0, 0.0, 0.0]
+
+
+def make_camera_scene(
+    seed: int, n: int, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Random 9-DoF boxes around a camera, and a random source-to-camera pose.
+
+    The boxes are drawn in the camera frame, so that many are in front of,
+    behind, straddling, or beside the camera, then moved to the source frame.
+
+    Returns:
+        ``(boxes, extrinsics)`` with boxes ``[n, 9]`` in ``XYZLWHYPR``.
+    """
+    with torch.device("cpu"):
+        boxes, ext = _make_camera_scene_cpu(seed, n)
+    return boxes.to(device), ext.to(device)
+
+
+def _make_camera_scene_cpu(seed: int, n: int) -> tuple[torch.Tensor, torch.Tensor]:
+    g = torch.Generator().manual_seed(seed)
+
+    def uniform(low: float, high: float, *shape: int) -> torch.Tensor:
+        return low + (high - low) * torch.rand(*shape, generator=g)
+
+    rot_vec = uniform(-math.pi, math.pi, 3)
+    skew = torch.zeros(3, 3)
+    skew[0, 1], skew[0, 2], skew[1, 2] = -rot_vec[2], rot_vec[1], -rot_vec[0]
+    rot = torch.linalg.matrix_exp(skew - skew.T)
+    ext = torch.eye(4)
+    ext[:3, :3] = rot
+    ext[:3, 3] = uniform(-2.0, 2.0, 3)
+
+    centers_cam = torch.stack(
+        [uniform(-8, 8, n), uniform(-6, 6, n), uniform(-3, 12, n)], dim=-1
+    )
+    centers = (centers_cam - ext[:3, 3]) @ rot  # camera to source frame
+    boxes = torch.cat(
+        [centers, uniform(0.3, 5.0, n, 3), uniform(-math.pi, math.pi, n, 3)], dim=-1
+    )
+    return boxes, ext
+
+
 def check_transform(transform: Transform, sample: Any) -> Any:
     """Audit a transform's input/output convention.
 
