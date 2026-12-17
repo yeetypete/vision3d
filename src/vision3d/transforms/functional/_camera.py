@@ -18,7 +18,7 @@ from torchvision.transforms.v2.functional._geometry import (
 
 from vision3d.tensors import CameraExtrinsics, CameraImages, CameraIntrinsics, wrap
 
-from ._dropout import _dead_cameras
+from ._dropout import _empty_cameras
 
 
 @_register_kernel(_F.normalize, CameraImages)
@@ -44,7 +44,7 @@ def normalize_camera_images(
         are still zero.
     """
     images = inpt.as_subclass(Tensor)
-    dropped = _dead_cameras(images)
+    dropped = _empty_cameras(images)
     out = _F.normalize_image(images, mean=mean, std=std, inplace=inplace)
     out[dropped] = 0
     return wrap(out, like=inpt)
