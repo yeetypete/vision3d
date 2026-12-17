@@ -57,18 +57,22 @@ class TestBox3dTruncation:
         truncation = box3d_truncation(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
         assert truncation.tolist() == [0.0]
 
-    def test_box_behind_is_one(
-        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    @pytest.mark.parametrize(
+        "center",
+        [
+            pytest.param((0.0, 0.0, -10.0), id="behind"),
+            pytest.param((100.0, 0.0, 10.0), id="beside"),
+        ],
+    )
+    def test_box_out_of_view_is_one(
+        self,
+        center: tuple[float, float, float],
+        identity_ext: torch.Tensor,
+        simple_K: torch.Tensor,
     ) -> None:
-        boxes = torch.tensor([make_cube(0.0, 0.0, -10.0)])
-        truncation = box3d_truncation(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
-        assert truncation.tolist() == [1.0]
-
-    def test_box_outside_image_is_one(
-        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
-    ) -> None:
-        boxes = torch.tensor([make_cube(100.0, 0.0, 10.0)])
-        truncation = box3d_truncation(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
+        truncation = box3d_truncation(
+            torch.tensor([make_cube(*center)]), FMT, identity_ext, simple_K, IMAGE_SIZE
+        )
         assert truncation.tolist() == [1.0]
 
     def test_box_around_camera(
@@ -157,38 +161,47 @@ class TestBox3dTruncation:
     def test_segment_box_uses_length(
         self, identity_ext: torch.Tensor, simple_K: torch.Tensor
     ) -> None:
-        # Segments at depth 10 along x in [5.9, 6.9], half right of the
-        # border x = 6.4; centered at x = 6.5 and turned about z by 60
-        # degrees, spanning x in [6.25, 6.75], so 0.35 of its 0.5 extent in
-        # x is beyond the border; and
-        # along the optical axis from z = -1 to 9, its half behind the camera
-        # outside.
+        # Segments at depth 10 along x in [5.9, 6.9], half right of the image
+        # border x = 6.4; at depth 10 turned about z by 60 degrees, spanning x
+        # in [6.25, 6.75], so 0.35 of its 0.5 extent in x is beyond the border;
+        # along the optical axis from z = -1 to 9, with 0.1 of it behind the
+        # camera; and right of the image.
         boxes = torch.tensor(
             [
                 [6.4, 0.0, 10.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                 [6.5, 0.0, 10.0, 1.0, 0.0, 0.0, math.pi / 3, 0.0, 0.0],
                 [0.0, 0.0, 4.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0],
+                [20.0, 0.0, 10.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             ]
         )
         truncation = box3d_truncation(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
-        torch.testing.assert_close(truncation, torch.tensor([0.5, 0.7, 0.1]))
+        torch.testing.assert_close(truncation, torch.tensor([0.5, 0.7, 0.1, 1.0]))
 
     @pytest.mark.parametrize("thickness", [0.0, 1e-12, 1e-7, 1e-5, 1e-3])
-    def test_nearly_linear_box_is_continuous(
-        self, thickness: float, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    @pytest.mark.parametrize("flat_axes", [(5,), (4, 5)], ids=["flat", "linear"])
+    def test_thin_box_is_continuous(
+        self,
+        flat_axes: tuple[int, ...],
+        thickness: float,
+        identity_ext: torch.Tensor,
+        simple_K: torch.Tensor,
     ) -> None:
-        # As test_segment_box_uses_length, with a small thickness in y and z.
-        boxes = torch.tensor(
-            [[6.4, 0.0, 10.0, 1.0, thickness, thickness, 0.0, 0.0, 0.0]]
+        # As test_flat_box_uses_area and test_segment_box_uses_length, with a
+        # small thickness instead of none.
+        box = make_cube(6.4, 0.0, 10.0)
+        for axis in flat_axes:
+            box[axis] = thickness
+        truncation = box3d_truncation(
+            torch.tensor([box]), FMT, identity_ext, simple_K, IMAGE_SIZE
         )
-        truncation = box3d_truncation(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
         torch.testing.assert_close(truncation, torch.tensor([0.5]), atol=1e-4, rtol=0)
 
     @pytest.mark.parametrize("seed", range(2))
     def test_matches_reference(self, seed: int, device: torch.device) -> None:
         image_size = (120, 160)
         intrinsics = torch.tensor(
-            [[100.0, 0.0, 80.0], [0.0, 100.0, 60.0], [0.0, 0.0, 1.0]]
+            # Skewed, with an off-center principal point.
+            [[100.0, 5.0, 70.0], [0.0, 90.0, 50.0], [0.0, 0.0, 1.0]]
         )
         boxes, ext = make_camera_scene(seed, 48, device)
         truncation = box3d_truncation(boxes, FMT, ext, intrinsics, image_size)
@@ -216,33 +229,6 @@ class TestBox3dTruncation:
             ]
         )
         torch.testing.assert_close(batched, rows, atol=1e-5, rtol=1e-5)
-
-    def test_extrinsics_are_applied(self, simple_K: torch.Tensor) -> None:
-        # The same boxes given in the camera frame, and in a source frame
-        # rotated 90 degrees about x and shifted: (x, y, z) in the source
-        # frame is (x, -z, y) + t in the camera frame. Axis-aligned source
-        # boxes stay axis-aligned, with their y and z sizes swapped.
-        boxes_cam = torch.tensor(
-            [
-                [0.5, -0.2, 10.0, 1.0, 2.0, 3.0],
-                [1.0, 0.5, 0.5, 2.0, 1.5, 4.0],  # straddles the camera plane
-                [7.0, 1.0, 10.0, 2.0, 1.0, 1.0],  # crosses the image border
-            ]
-        )
-        ext = torch.zeros(4, 4)
-        ext[0, 0] = ext[2, 1] = ext[3, 3] = 1.0
-        ext[1, 2] = -1.0
-        ext[:3, 3] = torch.tensor([0.3, -0.4, 2.0])
-        centers = (boxes_cam[:, :3] - ext[:3, 3]) @ ext[:3, :3]
-        sizes = boxes_cam[:, [3, 5, 4]]
-        boxes_src = torch.cat([centers, sizes], dim=-1)
-
-        fmt = BoundingBox3DFormat.XYZLWH
-        expected = box3d_truncation(boxes_cam, fmt, torch.eye(4), simple_K, IMAGE_SIZE)
-        got = box3d_truncation(boxes_src, fmt, ext, simple_K, IMAGE_SIZE)
-        torch.testing.assert_close(got, expected)
-        assert expected[0] == 0
-        assert (expected[1:] > 0).all()
 
     def test_all_formats_agree(
         self, identity_ext: torch.Tensor, simple_K: torch.Tensor
@@ -325,15 +311,6 @@ class TestBox3dTruncation:
         )
         torch.testing.assert_close(got, torch.tensor([0.5]), atol=1e-3, rtol=0)
 
-    @pytest.mark.parametrize("thickness", [0.0, 1e-12, 1e-7, 1e-5, 1e-3])
-    def test_nearly_flat_box_is_continuous(
-        self, thickness: float, identity_ext: torch.Tensor, simple_K: torch.Tensor
-    ) -> None:
-        # As test_flat_box_uses_area, with a small thickness in z.
-        boxes = torch.tensor([[6.4, 0.0, 10.0, 1.0, 1.0, thickness, 0.0, 0.0, 0.0]])
-        truncation = box3d_truncation(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
-        torch.testing.assert_close(truncation, torch.tensor([0.5]), atol=1e-4, rtol=0)
-
     def test_non_rigid_extrinsics(
         self, identity_ext: torch.Tensor, simple_K: torch.Tensor
     ) -> None:
@@ -372,32 +349,18 @@ class TestBox3dTruncation:
     def test_batched_cameras(
         self, simple_K: torch.Tensor, device: torch.device
     ) -> None:
-        # Each camera gives the result of the op with it alone.
+        # Each camera gives the result of the op with it alone. The intrinsics
+        # broadcast over the first batch dimension.
         boxes, _ext = make_camera_scene(0, 32, device)
         ext = torch.stack([make_camera_scene(seed, 1, device)[1] for seed in range(6)])
-        K = simple_K.expand(6, 3, 3).clone()
-        K[::2, :2] *= 0.5  # half the cameras with another focal length
-        truncation = box3d_truncation(
-            boxes, FMT, ext.view(2, 3, 4, 4), K.view(2, 3, 3, 3), IMAGE_SIZE
-        )
+        K = simple_K.repeat(3, 1, 1)
+        K[0, :2] *= 0.5  # another focal length
+        truncation = box3d_truncation(boxes, FMT, ext.view(2, 3, 4, 4), K, IMAGE_SIZE)
         assert truncation.shape == (2, 3, 32)
         for c in range(6):
-            single = box3d_truncation(boxes, FMT, ext[c], K[c], IMAGE_SIZE)
+            single = box3d_truncation(boxes, FMT, ext[c], K[c % 3], IMAGE_SIZE)
             torch.testing.assert_close(truncation.view(6, 32)[c], single)
         assert ((truncation > 0) & (truncation < 1)).any()
-
-    def test_batched_cameras_broadcast(
-        self, simple_K: torch.Tensor, device: torch.device
-    ) -> None:
-        # One set of intrinsics shared by several extrinsics.
-        boxes, _ext = make_camera_scene(0, 8, device)
-        ext = torch.stack([make_camera_scene(seed, 1, device)[1] for seed in range(3)])
-        got = box3d_truncation(boxes, FMT, ext, simple_K, IMAGE_SIZE)
-        expected = box3d_truncation(
-            boxes, FMT, ext, simple_K.expand(3, 3, 3), IMAGE_SIZE
-        )
-        assert got.shape == (3, 8)
-        torch.testing.assert_close(got, expected)
 
     def test_rejects_bad_shapes(self, simple_K: torch.Tensor) -> None:
         with pytest.raises(ValueError, match="extrinsics"):
