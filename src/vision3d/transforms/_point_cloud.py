@@ -80,7 +80,7 @@ class PointSample(Transform):
     If the point cloud has more than ``n`` points, a random subset is
     selected. If fewer, points are sampled with replacement to reach
     ``n``. Each point cloud in the sample is sampled independently, so clouds
-    of different sizes are supported.
+    of different sizes are supported. An empty point cloud is returned empty (``[0, C]``).
 
     Args:
         n: Target number of points.

@@ -112,9 +112,12 @@ def sample_points_point_cloud(points: Tensor, *, n: int) -> Tensor:
             selected. Otherwise points are sampled with replacement.
 
     Returns:
-        Sampled point cloud ``[n, 3+C]``.
+        Sampled point cloud ``[n, 3+C]``. An empty point cloud has no points
+        to sample from and is returned empty (``[0, 3+C]``).
     """
     num_points = points.shape[0]
+    if num_points == 0:
+        return points[:0].clone()
     if num_points >= n:
         indices = torch.randperm(num_points, device=points.device)[:n]
     else:

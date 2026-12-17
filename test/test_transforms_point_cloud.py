@@ -1,6 +1,8 @@
 """Tests for point cloud transforms."""
 
 import functools
+import math
+from collections.abc import Callable
 
 import pytest
 import torch
@@ -15,6 +17,8 @@ from common_utils import (
 from vision3d.tensors import BoundingBox3DFormat, PointCloud3D
 from vision3d.transforms import ClosePointFilter, PointJitter, PointSample, PointShuffle
 from vision3d.transforms.functional import (
+    crop_sector_points,
+    drop_points,
     filter_close_points,
     filter_close_points_point_cloud,
     jitter_points,
@@ -26,6 +30,25 @@ from vision3d.transforms.functional import (
 )
 
 _make_sample = functools.partial(make_lidar_sample, num_points=100)
+
+
+def _crop_sector_z(
+    points: torch.Tensor, *, fov: float, invert: bool = False
+) -> torch.Tensor:
+    axis = torch.tensor([0.0, 0.0, 1.0], device=points.device)
+    return crop_sector_points(points, axis=axis, center=0.0, fov=fov, invert=invert)
+
+
+# Modality-dropout outputs a point transform must handle. Each entry maps a
+# full point cloud to what the dropout transforms can hand on: the cloud
+# unchanged, the lidar dropped entirely, a lidar sector kept, and a sector drop
+# that removes every point.
+_POINT_DROPOUT_SCENARIOS: dict[str, Callable[[torch.Tensor], torch.Tensor]] = {
+    "full": lambda points: points,
+    "lidar_dropped": drop_points,
+    "sector": functools.partial(_crop_sector_z, fov=math.pi / 2),
+    "sector_empty": functools.partial(_crop_sector_z, fov=2 * math.pi, invert=True),
+}
 
 
 class TestFilterClosePointsKernel:
@@ -104,6 +127,15 @@ class TestShufflePointsKernel:
 
 
 class TestSamplePointsKernel:
+    @pytest.mark.parametrize("n", [0, 1, 30])
+    def test_empty_stays_empty(self, n: int) -> None:
+        points = torch.zeros(0, 4, dtype=torch.float64)
+        out = sample_points_point_cloud(points, n=n)
+        assert out.shape == (0, 4)
+        assert out.dtype == points.dtype
+        assert out.device == points.device
+        assert out is not points
+
     def test_downsample(self) -> None:
         points = torch.randn(100, 4)
         out = sample_points_point_cloud(points, n=30)
@@ -277,6 +309,51 @@ class TestPointSample:
         out = PointSample(n=80)(sample)
         assert out["lidar"].shape[0] == 80
         assert out["radar"].shape[0] == 80
+
+    def test_empty_point_cloud(self) -> None:
+        sample = _make_sample()
+        sample["points"] = PointCloud3D(sample["points"][:0])
+        out = PointSample(n=50)(sample)
+        assert isinstance(out["points"], PointCloud3D)
+        assert out["points"].shape == (0, sample["points"].shape[1])
+        for key in sample.keys() - {"points"}:
+            assert out[key] is sample[key]
+
+    def test_empty_and_non_empty_clouds(self) -> None:
+        sample = {
+            "lidar": PointCloud3D(make_point_cloud_3d(num_points=10)[:0]),
+            "radar": make_point_cloud_3d(num_points=60),
+        }
+        out = PointSample(n=80)(sample)
+        assert out["lidar"].shape[0] == 0
+        assert out["radar"].shape[0] == 80
+
+
+class TestPointSampleUnderDropout:
+    @pytest.mark.parametrize("scenario", _POINT_DROPOUT_SCENARIOS)
+    @pytest.mark.parametrize("n", [10, 100, 200])  # downsample, exact, upsample
+    def test_invariants(self, scenario: str, n: int, device: torch.device) -> None:
+        full = make_point_cloud_3d(num_points=100, num_features=2, device=device)
+        pc = _POINT_DROPOUT_SCENARIOS[scenario](full)
+        out = PointSample(n=n)({"points": pc})["points"]
+
+        assert isinstance(out, PointCloud3D)
+        assert out.shape[1] == pc.shape[1]
+        assert out.shape[0] == (n if pc.shape[0] > 0 else 0)
+        assert out.dtype == pc.dtype
+        assert out.device == pc.device
+        if pc.shape[0] > 0:
+            # Every output point is a real input point: nothing is invented.
+            raw_out, raw_pc = (
+                out.as_subclass(torch.Tensor),
+                pc.as_subclass(torch.Tensor),
+            )
+            assert (raw_out[:, None] == raw_pc[None]).all(dim=-1).any(dim=1).all()
+
+    def test_sector_scenario_upsamples(self, device: torch.device) -> None:
+        full = make_point_cloud_3d(num_points=100, device=device)
+        pc = _POINT_DROPOUT_SCENARIOS["sector"](full)
+        assert 0 < pc.shape[0] < full.shape[0]
 
 
 class TestPointJitter:
