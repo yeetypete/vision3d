@@ -39,7 +39,7 @@ from vision3d.transforms._utils import (
     _parse_labels_getter,
     _resolve_labels,
 )
-from vision3d.transforms.functional._dropout import _dead_cameras
+from vision3d.transforms.functional._dropout import _empty_cameras
 
 
 @dataclass
@@ -793,8 +793,8 @@ class CopyPaste3D(Transform):
         result: dict[int, list[CameraCrop | None]] = {
             j: [None] * n_cams for j in valid_indices
         }
-        dead = _dead_cameras(images.as_subclass(Tensor)).tolist()
-        in_dead_camera: set[int] = set()
+        empty = _empty_cameras(images.as_subclass(Tensor)).tolist()
+        in_empty_camera: set[int] = set()
         for cam_idx in range(n_cams):
             uv_all, depth_all = _project_boxes_to_camera(
                 valid_boxes, fmt, extrinsics[cam_idx], intrinsics[cam_idx]
@@ -805,8 +805,8 @@ class CopyPaste3D(Transform):
                 )
                 if hull_result is None:
                     continue
-                if dead[cam_idx]:
-                    in_dead_camera.add(j)
+                if empty[cam_idx]:
+                    in_empty_camera.add(j)
                     continue
                 mask, (x_min, y_min, x_max, y_max), _depth = hull_result
                 crop = images[cam_idx, :, y_min : y_max + 1, x_min : x_max + 1]
@@ -815,7 +815,7 @@ class CopyPaste3D(Transform):
                     mask=mask.detach().cpu(),
                     bbox=(x_min, y_min, x_max, y_max),
                 )
-        return {j: crops for j, crops in result.items() if j not in in_dead_camera}
+        return {j: crops for j, crops in result.items() if j not in in_empty_camera}
 
     def _sample_axis_offsets(
         self,
@@ -1111,7 +1111,7 @@ class CopyPaste3D(Transform):
         """
         images = inputs["images"]  # [N, C, H, W] — cloned per-camera on write
         # Dropped (all-zero) cameras stay dropped: nothing is pasted into them.
-        dead = _dead_cameras(images.as_subclass(Tensor)).tolist()
+        empty = _empty_cameras(images.as_subclass(Tensor)).tolist()
         extrinsics = inputs["extrinsics"]  # [N, 4, 4]
         intrinsics = inputs["intrinsics"]  # [N, 3, 3]
         n_cams = images.shape[0]
@@ -1143,7 +1143,7 @@ class CopyPaste3D(Transform):
         cloned = False
 
         for cam_idx in range(n_cams):
-            if dead[cam_idx]:
+            if empty[cam_idx]:
                 continue
             ext = extrinsics[cam_idx]  # [4, 4]
             K = intrinsics[cam_idx]  # [3, 3]

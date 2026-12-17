@@ -691,7 +691,7 @@ class TestDroppedInputs:
         assert tgt["boxes"].shape[0] > 1
         assert (out["images"] > _PASTE_FILL - _FILL_TOL).any()
 
-    def test_nothing_pasted_into_dead_cameras(self) -> None:
+    def test_nothing_pasted_into_empty_cameras(self) -> None:
         torch.manual_seed(0)
         cp = _populated()
         batch = _drop_cameras(_make_fusion_batch(batch_size=1, num_boxes=1), [0])
@@ -720,12 +720,12 @@ class TestDroppedInputs:
         cp(*_drop_points(_make_fusion_batch(batch_size=2, num_boxes=5)))
         assert len(cp._database[CAR]) == 0
 
-    def test_dead_camera_source_not_stored(self) -> None:
+    def test_empty_camera_source_not_stored(self) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
         cp(*_drop_cameras(_make_fusion_batch(batch_size=2, num_boxes=5), [0]))
         assert len(cp._database[CAR]) == 0
 
-    def test_dead_camera_not_seeing_object_still_stored(self) -> None:
+    def test_empty_camera_not_seeing_object_still_stored(self) -> None:
         # Camera 1 faces away from the objects (z > 0), so it being dropped
         # does not affect their crops.
         inputs, targets = _make_fusion_batch(batch_size=2, num_boxes=5, num_cameras=2)
