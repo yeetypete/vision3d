@@ -155,7 +155,7 @@ print(f"image-flipped boxes shape: {tuple(hflip_targets['boxes'].shape)}")
 # --------------------
 # vision3d transforms are designed to be chained together to build
 # advanced data-augmentation pipelines to be used during training.
-# ``Compose`` from :mod:`vision3d.transforms.v2` can run 3D transforms
+# :class:`~vision3d.transforms.v2.Compose` can run 3D transforms
 # alongside any tensor-aware torchvision image transform imported through
 # the same module.
 # torchvision image transforms see only the

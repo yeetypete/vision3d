@@ -30,8 +30,9 @@ _SPATIAL: tuple[type, ...] = (
 #: with the reason.
 _MUST_RUN_FIRST: dict[type, str] = {
     CopyPaste3D: (
-        "it pastes objects in the source-frame geometry of the scene they came "
-        "from. Pasted points or crops would otherwise fill dropped regions"
+        "pasted objects keep their original coordinates, so they would not "
+        "follow an earlier transform that moves the scene, and could fill "
+        "regions that an earlier transform dropped"
     ),
 }
 
