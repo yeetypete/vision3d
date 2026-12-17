@@ -115,6 +115,49 @@ class TestNormalize:
         assert output.min() >= -1.0 - 1e-5
         assert output.max() <= 1.0 + 1e-5
 
+    def test_dropped_cameras_stay_zero(self, camera_images: CameraImages) -> None:
+        mean, std = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
+        images = camera_images.clone()
+        images[[1, 4]] = 0
+        output = v2.Normalize(mean=mean, std=std)(images)
+        assert (output[[1, 4]] == 0).all()
+        live = [0, 2, 3, 5]
+        expected = F.normalize_image(
+            images[live].as_subclass(torch.Tensor), mean=mean, std=std
+        )
+        torch.testing.assert_close(output[live].as_subclass(torch.Tensor), expected)
+
+    def test_zero_pixels_in_live_camera_normalized(
+        self, camera_images: CameraImages
+    ) -> None:
+        mean, std = 0.5, 0.25
+        images = camera_images.clone()
+        images[0, :, :10] = 0
+        output = v2.Normalize(mean=[mean] * 3, std=[std] * 3)(images)
+        expected = (0.0 - mean) / std
+        torch.testing.assert_close(
+            output[0, :, :10].as_subclass(torch.Tensor),
+            torch.full_like(images[0, :, :10].as_subclass(torch.Tensor), expected),
+        )
+
+    def test_inplace_keeps_dropped_cameras_zero(
+        self, camera_images: CameraImages
+    ) -> None:
+        images = camera_images.clone()
+        images[2] = 0
+        output = F.normalize(images, mean=[0.5] * 3, std=[0.5] * 3, inplace=True)
+        assert output.data_ptr() == images.data_ptr()
+        assert (output[2] == 0).all()
+        assert (output[0] != camera_images[0]).any()
+
+    def test_extra_leading_dims(self) -> None:
+        images = CameraImages(torch.rand(2, 3, 3, 8, 8))
+        images[1, 0] = 0
+        output = F.normalize(images, mean=[0.5] * 3, std=[0.5] * 3)
+        assert isinstance(output, CameraImages)
+        assert (output[1, 0] == 0).all()
+        assert (output[0, 0] != 0).any()
+
 
 class TestToDtype:
     def test_float_to_uint8(self, camera_images: CameraImages) -> None:

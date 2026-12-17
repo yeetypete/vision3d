@@ -16,7 +16,38 @@ from torchvision.transforms.v2.functional._geometry import (
     _parse_pad_padding,
 )
 
-from vision3d.tensors import CameraExtrinsics, CameraIntrinsics, wrap
+from vision3d.tensors import CameraExtrinsics, CameraImages, CameraIntrinsics, wrap
+
+from ._dropout import _empty_cameras
+
+
+@_register_kernel(_F.normalize, CameraImages)
+def normalize_camera_images(
+    inpt: CameraImages, mean: list[float], std: list[float], inplace: bool = False
+) -> CameraImages:
+    """Normalize :class:`~vision3d.tensors.CameraImages`, keeping dropped cameras at zero.
+
+    Applies :func:`torchvision.transforms.v2.functional.normalize` to every
+    camera, except that cameras whose image is entirely zero stay zero.
+    Dropout transforms such as :class:`~vision3d.transforms.RandomCameraDrop`
+    zero-fill dropped cameras, so they remain recognizable as dropped after
+    normalization.
+
+    Args:
+        inpt: Multi-camera images ``[..., C, H, W]``, floating point.
+        mean: Per-channel means.
+        std: Per-channel standard deviations.
+        inplace: If ``True``, normalize ``inpt`` in place.
+
+    Returns:
+        Normalized images with the same shape, in which all-zero cameras
+        are still zero.
+    """
+    images = inpt.as_subclass(Tensor)
+    dropped = _empty_cameras(images)
+    out = _F.normalize_image(images, mean=mean, std=std, inplace=inplace)
+    out[dropped] = 0
+    return wrap(out, like=inpt)
 
 
 @_register_kernel(_F.resize, CameraIntrinsics)
