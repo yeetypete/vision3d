@@ -11,7 +11,7 @@ from vision3d.tensors import CameraImages, PointCloud3D
 from ._registry import _get_kernel, register_kernel
 
 
-def _dead_cameras(images: Tensor) -> Tensor:
+def _empty_cameras(images: Tensor) -> Tensor:
     """Return which cameras hold no data.
 
     Dropped cameras are zero-filled (see :func:`drop_cameras`), so a camera

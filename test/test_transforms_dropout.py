@@ -15,6 +15,7 @@ from vision3d.transforms import (
     RandomModalityDrop,
     Transform,
 )
+from vision3d.transforms._dropout import _has_data
 from vision3d.transforms.functional import (
     crop_sector_points,
     crop_sector_points_point_cloud,
@@ -400,6 +401,10 @@ class TestRandomModalityDrop:
         sample = RandomCameraDrop(num_cameras=num_cameras, p=1.0)(sample)
         out = RandomModalityDrop(weights={PointCloud3D: 1.0}, p=1.0)(sample)
         assert out["points"] is sample["points"]
+
+    def test_has_data_rejects_unsupported_modality(self) -> None:
+        with pytest.raises(TypeError, match="Unsupported modality type Tensor"):
+            _has_data(torch.zeros(3))
 
     def test_applied_twice_never_empties_sample(self) -> None:
         torch.manual_seed(0)
