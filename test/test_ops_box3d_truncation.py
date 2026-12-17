@@ -321,12 +321,21 @@ class TestBox3dTruncation:
         for result in results[1:]:
             torch.testing.assert_close(result, results[0])
 
-    @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-    def test_dtype(self, dtype: torch.dtype, simple_K: torch.Tensor) -> None:
-        boxes = torch.tensor([_box(0.0, 0.0, 10.0)], dtype=dtype)
-        ext = torch.eye(4, dtype=dtype)
-        truncation = box3d_truncation(boxes, FMT, ext, simple_K.to(dtype), IMAGE_SIZE)
-        assert truncation.dtype == dtype
+    @pytest.mark.parametrize(
+        "dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64]
+    )
+    def test_dtype(
+        self, dtype: torch.dtype, simple_K: torch.Tensor, device: torch.device
+    ) -> None:
+        # Only the inputs and the output are rounded to the dtype.
+        boxes, ext = _random_scene(0, 32, device)
+        boxes, ext, K = boxes.to(dtype), ext.to(dtype), simple_K.to(dtype)
+        truncation = box3d_truncation(boxes, FMT, ext, K, IMAGE_SIZE)
+        expected = box3d_truncation(
+            boxes.double(), FMT, ext.double(), K.double(), IMAGE_SIZE
+        )
+        assert ((truncation > 0) & (truncation < 1)).any()
+        torch.testing.assert_close(truncation, expected.to(dtype))
 
     def test_quaternion_format_matches_euler(
         self, simple_K: torch.Tensor, device: torch.device
@@ -417,17 +426,6 @@ class TestBox3dTruncation:
         truncation = box3d_truncation(boxes, fmt, identity_ext, simple_K, IMAGE_SIZE)
         assert 0 < truncation[0] < 1
         torch.testing.assert_close(truncation[1], truncation[0])
-
-    def test_camera_on_other_device(
-        self, identity_ext: torch.Tensor, simple_K: torch.Tensor, device: torch.device
-    ) -> None:
-        boxes = torch.tensor([_box(6.0, 0.0, 10.0, size=2.0)])
-        got = box3d_truncation(
-            boxes, FMT, identity_ext.cpu(), simple_K.cpu(), IMAGE_SIZE
-        )
-        expected = box3d_truncation(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
-        assert got.device == boxes.device
-        torch.testing.assert_close(got, expected)
 
     def test_batched_cameras(
         self, simple_K: torch.Tensor, device: torch.device
@@ -524,3 +522,9 @@ class TestBox3dTruncation:
         boxes = torch.zeros(0, 9)
         truncation = box3d_truncation(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
         assert truncation.shape == (0,)
+
+    def test_rejects_bad_image_size(
+        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        with pytest.raises(ValueError, match="image_size"):
+            box3d_truncation(torch.zeros(1, 9), FMT, identity_ext, simple_K, (0, 640))

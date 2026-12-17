@@ -4,6 +4,7 @@ import torch
 from torch import Tensor
 
 from vision3d.tensors import BoundingBox3DFormat
+from vision3d.tensors._camera import _check_image_size
 
 from ._project_box3d import _box_faces_in_camera, _clip_polygons, _fov_planes, _promote
 
@@ -58,15 +59,20 @@ def box3d_truncation(
         cameras, none for a single camera.
 
     Raises:
-        ValueError: If the camera matrices do not have the shapes above or
-            do not broadcast.
+        ValueError: If ``image_size`` is not a tuple of two positive ints, or
+            the camera matrices do not have the shapes above or do not
+            broadcast.
     """  # noqa: DOC502
-    boxes, extrinsics, intrinsics, out_dtype = _promote(boxes, extrinsics, intrinsics)
-    dtype = torch.promote_types(boxes.dtype, torch.float64)
+    _check_image_size(image_size)
+    in_dtype = boxes.dtype
+    boxes, extrinsics, intrinsics = _promote(boxes, extrinsics, intrinsics)
+    out_dtype = in_dtype if in_dtype.is_floating_point else boxes.dtype
+    # The volume of a small box far from the camera is a small difference of
+    # large terms, so compute in double precision.
     boxes, extrinsics, intrinsics = (
-        boxes.to(dtype),
-        extrinsics.to(dtype),
-        intrinsics.to(dtype),
+        boxes.double(),
+        extrinsics.double(),
+        intrinsics.double(),
     )
 
     whole = _box_faces_in_camera(boxes, format, extrinsics)  # [..., N, 6, 4, 3]
