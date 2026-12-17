@@ -122,7 +122,7 @@ def _fill_convex_polygon(
     width: int,
     device: torch.device,
 ) -> Tensor:
-    """Rasterise a convex polygon into a boolean mask using Pillow.
+    """Rasterize a convex polygon into a boolean mask using Pillow.
 
     Args:
         vertices: CCW-ordered hull vertices ``(x, y)`` in crop-local coords.
@@ -247,6 +247,43 @@ def _apply_offset(
     return out
 
 
+def _scale_object(entry: ObjectEntry, factors: Tensor, height_axis: int) -> ObjectEntry:
+    """Return a copy of *entry* scaled about the center of its bottom face.
+
+    Args:
+        entry: Object to scale.
+        factors: ``[3]`` scale factors in the box's ``(length, width, height)``
+            order.
+        height_axis: Local box axis that points up.
+
+    Returns:
+        A new entry with the scaled box and points.
+    """
+    centers, half_dims, rots = extract_box3d_params(
+        entry.box.unsqueeze(0), entry.format
+    )
+    center, half, rot = centers[0], half_dims[0], rots[0]
+    box = entry.box.clone()
+    factors = factors.to(box)
+    # Shift the center along the box's own height axis so the bottom face stays put.
+    shift = (factors[height_axis] - 1) * half[height_axis]
+    new_center = center + shift * rot[:, height_axis]
+    if entry.format is BoundingBox3DFormat.XYZXYZ:
+        box[:3] = new_center - half * factors
+        box[3:6] = new_center + half * factors
+    else:
+        box[:3] = new_center
+        box[3:6] = 2 * half * factors
+
+    points = entry.points
+    if points is not None:
+        # Scale in the box's local frame so the points follow it under rotation.
+        points = points.clone()
+        local = (points[:, :3].to(box) - center) @ rot
+        points[:, :3] = new_center + (local * factors) @ rot.T
+    return replace(entry, box=box, points=points)
+
+
 def _batch_hull_masks(
     boxes: Tensor,
     fmt: BoundingBox3DFormat,
@@ -279,19 +316,22 @@ def _batch_hull_masks(
 
 
 _AxisRange = tuple[float, float]
-_OffsetRange = _AxisRange | Sequence[_AxisRange]
+_AxisRanges = _AxisRange | Sequence[_AxisRange]
 _OffsetStd = float | Sequence[float | None] | None
 _SampleKey = Literal["points", "images", "extrinsics", "intrinsics", "boxes", "labels"]
 
 
-def _normalize_offset_range(offset_range: _OffsetRange) -> tuple[_AxisRange, ...]:
-    """Expand *offset_range* into one ``(min, max)`` pair per x/y/z axis.
+def _normalize_axis_ranges(
+    value: _AxisRanges, name: str
+) -> tuple[_AxisRange, _AxisRange, _AxisRange]:
+    """Expand *value* into one ``(min, max)`` pair per axis.
 
     Accepts a single ``(min, max)`` pair (broadcast to all three axes) or a
     sequence of three ``(min, max)`` pairs.
 
     Args:
-        offset_range: Offset range specification.
+        value: Range specification.
+        name: Argument name used in error messages.
 
     Returns:
         Tuple of three ``(min, max)`` float pairs.
@@ -301,8 +341,8 @@ def _normalize_offset_range(offset_range: _OffsetRange) -> tuple[_AxisRange, ...
         ValueError: If the shape is neither a pair nor three pairs, or any
             pair has ``min > max``.
     """
-    seq = list(offset_range)
-    msg_per_axis = "Each per-axis `offset_range` entry must be a (min, max) pair."
+    seq = list(value)
+    msg_per_axis = f"Each per-axis `{name}` entry must be a (min, max) pair."
     if (
         len(seq) == 2
         and isinstance(seq[0], (int, float))
@@ -321,15 +361,15 @@ def _normalize_offset_range(offset_range: _OffsetRange) -> tuple[_AxisRange, ...
             ranges.append((entry[0], entry[1]))
     else:
         msg = (
-            "`offset_range` should be a (min, max) pair applied to all axes "
+            f"`{name}` should be a (min, max) pair applied to all axes "
             "or a 3-tuple of (min, max) pairs."
         )
         raise ValueError(msg)
     for lo, hi in ranges:
         if lo > hi:
-            msg = "`offset_range` min must not exceed max."
+            msg = f"`{name}` min must not exceed max."
             raise ValueError(msg)
-    return tuple(ranges)
+    return ranges[0], ranges[1], ranges[2]
 
 
 def _normalize_offset_std(offset_std: _OffsetStd) -> tuple[float | None, ...]:
@@ -397,7 +437,7 @@ class CopyPaste3D(Transform):
         offset_std: Standard deviation, in scene units, of the offset
             distribution. ``None`` (the default) draws offsets uniformly across
             ``offset_range``; a positive value draws from a normal distribution
-            centred on each range's midpoint and truncated to it. May be a
+            centered on each range's midpoint and truncated to it. May be a
             single value shared across axes or a 3-tuple of per-axis values
             (each a float, or ``None`` to keep that axis uniform).
             Default: ``None``.
@@ -415,6 +455,17 @@ class CopyPaste3D(Transform):
             ``"labels"`` key, or else the first key containing ``"label"``, and
             raises if such a mapping has no such key, or pass ``None`` for a
             batch without labels.
+        scale_range: Random scale factor drawn uniformly per pasted object
+            before the overlap check. Objects are scaled about the center of
+            their bottom face, so they keep their resting height. Either a
+            single ``(min, max)`` interval, drawn once per object and applied to
+            all three dimensions, or a 3-tuple of intervals
+            ``((l_min, l_max), (w_min, w_max), (h_min, h_max))`` drawn
+            independently per dimension of the box. ``(1.0, 1.0)`` disables
+            scaling. Default: ``(1.0, 1.0)``.
+        height_axis: Local box axis that points up (``0`` = length,
+            ``1`` = width, ``2`` = height). Scaling is anchored at the center of
+            the box face on the negative side of this axis. Default: ``2``.
     """
 
     def __init__(
@@ -422,11 +473,13 @@ class CopyPaste3D(Transform):
         target_counts: dict[int, int],
         min_points: int = 5,
         max_database_size: int | None = None,
-        offset_range: _OffsetRange = (0.0, 0.0),
+        offset_range: _AxisRanges = (0.0, 0.0),
         offset_std: _OffsetStd = None,
         max_jitter_attempts: int = 5,
         p: float = 1.0,
         labels_getter: str | Callable[[Any], Any] | None = "default",
+        scale_range: _AxisRanges = (1.0, 1.0),
+        height_axis: int = 2,
     ) -> None:
         super().__init__()
         if not (0.0 <= p <= 1.0):
@@ -441,7 +494,14 @@ class CopyPaste3D(Transform):
         if max_jitter_attempts < 1:
             msg = "`max_jitter_attempts` should be a positive integer."
             raise ValueError(msg)
-        self.offset_range = _normalize_offset_range(offset_range)
+        if height_axis not in (0, 1, 2):
+            msg = "`height_axis` should be 0, 1, or 2."
+            raise ValueError(msg)
+        self.offset_range = _normalize_axis_ranges(offset_range, "offset_range")
+        self.scale_range = _normalize_axis_ranges(scale_range, "scale_range")
+        if any(lo <= 0 for lo, _ in self.scale_range):
+            msg = "`scale_range` values should be positive."
+            raise ValueError(msg)
         self.offset_std = _normalize_offset_std(offset_std)
         for (lo, hi), std in zip(self.offset_range, self.offset_std):
             if std is not None and std <= 0:
@@ -458,7 +518,11 @@ class CopyPaste3D(Transform):
         self.min_points = min_points
         self.max_database_size = max_database_size
         self.max_jitter_attempts = max_jitter_attempts
+        self.height_axis = height_axis
         self._jitter = any(r != (0.0, 0.0) for r in self.offset_range)
+        self._scale = any(r != (1.0, 1.0) for r in self.scale_range)
+        # A single (min, max) pair draws one factor per object for all dimensions.
+        self._isotropic_scale = isinstance(scale_range[0], (int, float))
         self.p = p
         self.labels_getter = labels_getter
         self._labels_getter = _parse_labels_getter(
@@ -737,7 +801,7 @@ class CopyPaste3D(Transform):
         """Draw ``n`` offsets for one axis from ``[lo, hi]``.
 
         Uniform when ``std`` is ``None``, otherwise a normal distribution
-        centred on the midpoint and truncated to the interval, sampled exactly
+        centered on the midpoint and truncated to the interval, sampled exactly
         via the inverse CDF (no rejection loop).
 
         Args:
@@ -789,6 +853,16 @@ class CopyPaste3D(Transform):
             for (lo, hi), std in zip(self.offset_range, self.offset_std)
         ]
         return torch.stack(cols, dim=1)
+
+    def _sample_scales(self, n: int) -> Tensor:
+        """Draw ``n`` per-object ``(l, w, h)`` scale factors.
+
+        Returns:
+            ``[n, 3]`` tensor of scale factors.
+        """
+        lo, hi = torch.tensor(self.scale_range).unbind(1)
+        u = torch.rand(n, 1 if self._isotropic_scale else 3)
+        return lo + u * (hi - lo)
 
     def _place_candidate(
         self,
@@ -882,6 +956,13 @@ class CopyPaste3D(Transform):
                 )
                 for i in perm[:n_paste]
             ]
+
+            if self._scale:
+                factors = self._sample_scales(len(candidates))
+                candidates = [
+                    _scale_object(c, f, self.height_axis)
+                    for c, f in zip(candidates, factors)
+                ]
 
             if self._jitter:
                 # Jitter path: place one at a time so each candidate's jittered
@@ -1086,7 +1167,9 @@ class CopyPaste3D(Transform):
                     cam_crop.mask.unsqueeze(0).unsqueeze(0).float().to(images.device)
                 )
                 resized_mask = (
-                    F.interpolate(src_mask, size=(target_h, target_w), mode="nearest")
+                    F.interpolate(
+                        src_mask, size=(target_h, target_w), mode="nearest-exact"
+                    )
                     .squeeze(0)
                     .squeeze(0)
                     .bool()

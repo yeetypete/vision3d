@@ -44,6 +44,8 @@ from ._geometry import (
 from ._grid import resample_grid, resample_grid_mask_3d
 from ._meta import convert_bounding_box_3d_format
 from ._point_cloud import (
+    filter_close_points,
+    filter_close_points_point_cloud,
     jitter_points,
     jitter_points_point_cloud,
     sample_points,
@@ -63,6 +65,8 @@ __all__ = [
     "drop_cameras_camera_images",
     "drop_points",
     "drop_points_point_cloud",
+    "filter_close_points",
+    "filter_close_points_point_cloud",
     "flip_3d",
     "flip_3d_bounding_boxes",
     "flip_3d_point_cloud",

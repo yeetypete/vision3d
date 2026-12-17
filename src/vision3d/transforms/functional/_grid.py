@@ -14,7 +14,7 @@ from torchvision.transforms.v2.functional._utils import _FillTypeJIT
 from vision3d.tensors import GridMask3D, wrap
 from vision3d.tensors._grid_mask_3d import _as_affine
 
-from ._geometry import flip_3d, rotate_3d, scale_3d, translate_3d
+from ._geometry import AXIS_INDEX, flip_3d, rotate_3d, scale_3d, translate_3d
 from ._registry import _get_kernel, register_kernel
 
 _SUPPORTED_INTERPOLATIONS = (InterpolationMode.NEAREST, InterpolationMode.BILINEAR)
@@ -34,42 +34,46 @@ def _check_grid_interpolation(
     return interpolation
 
 
-# TODO: Add implementations for the grid kernels.
-def _not_implemented(operation: str) -> NotImplementedError:
-    return NotImplementedError(f"{operation} is not implemented for grids yet.")
-
-
+# Grid kernels only update the affine and leave the cells to ResampleGrid.
 @register_kernel(flip_3d, GridMask3D, tv_tensor_wrapper=False)
 def _flip_3d_grid_dispatch(inpt: GridMask3D, *, axis: str) -> GridMask3D:
-    raise _not_implemented("flip_3d")
+    affine = inpt.affine.clone()
+    affine[AXIS_INDEX[axis]].neg_()
+    return wrap(inpt.as_subclass(Tensor), like=inpt, affine=affine)
 
 
 @register_kernel(translate_3d, GridMask3D, tv_tensor_wrapper=False)
 def _translate_3d_grid_dispatch(inpt: GridMask3D, *, offset: Tensor) -> GridMask3D:
-    raise _not_implemented("translate_3d")
+    affine = inpt.affine.clone()
+    affine[:3, 3] += offset.to(affine)
+    return wrap(inpt.as_subclass(Tensor), like=inpt, affine=affine)
 
 
 @register_kernel(rotate_3d, GridMask3D, tv_tensor_wrapper=False)
 def _rotate_3d_grid_dispatch(
     inpt: GridMask3D, *, rotation_matrix: Tensor
 ) -> GridMask3D:
-    raise _not_implemented("rotate_3d")
+    affine = inpt.affine.clone()
+    affine[:3] = rotation_matrix.to(affine) @ affine[:3]
+    return wrap(inpt.as_subclass(Tensor), like=inpt, affine=affine)
 
 
 @register_kernel(scale_3d, GridMask3D, tv_tensor_wrapper=False)
 def _scale_3d_grid_dispatch(inpt: GridMask3D, *, factor: float) -> GridMask3D:
-    raise _not_implemented("scale_3d")
+    affine = inpt.affine.clone()
+    affine[:3] *= factor
+    return wrap(inpt.as_subclass(Tensor), like=inpt, affine=affine)
 
 
-# Otherwise torchvision flips would pass grids through unchanged.
+# Same world axes as the point cloud and box flips, see vision3d.transforms.v2.
 @_register_kernel(_F.horizontal_flip, GridMask3D)
 def _horizontal_flip_grid(inpt: GridMask3D) -> GridMask3D:
-    raise _not_implemented("horizontal_flip")
+    return _flip_3d_grid_dispatch(inpt, axis="y")
 
 
 @_register_kernel(_F.vertical_flip, GridMask3D)
 def _vertical_flip_grid(inpt: GridMask3D) -> GridMask3D:
-    raise _not_implemented("vertical_flip")
+    return _flip_3d_grid_dispatch(inpt, axis="z")
 
 
 def resample_grid(

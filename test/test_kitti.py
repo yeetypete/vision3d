@@ -7,6 +7,7 @@ import torch
 from PIL import Image
 
 from vision3d.datasets import Kitti3D
+from vision3d.ops import project_to_image
 from vision3d.tensors import (
     BoundingBox3DFormat,
     BoundingBoxes3D,
@@ -164,6 +165,36 @@ class TestKitti3DGetItem:
         assert inputs["images"].shape[:2] == (1, 3)
         assert inputs["extrinsics"].shape == (1, 4, 4)
         assert inputs["intrinsics"].shape == (1, 3, 3)
+
+    def test_projection_uses_half_integer_pixel_centers(self, kitti_root: Path) -> None:
+        calib = {
+            key: np.array(value.split(), dtype=np.float64)
+            for key, value in (
+                line.split(":", 1) for line in _KITTI_CALIB_000000.splitlines()
+            )
+        }
+        r0 = np.eye(4)
+        r0[:3, :3] = calib["R0_rect"].reshape(3, 3)
+        velo_to_cam = np.eye(4)
+        velo_to_cam[:3] = calib["Tr_velo_to_cam"].reshape(3, 4)
+        P = calib["P2"].reshape(3, 4) @ r0 @ velo_to_cam
+
+        # Grid of lidar-frame points in front of the camera.
+        points = torch.cartesian_prod(
+            torch.linspace(5, 40, 4),
+            torch.linspace(-10, 10, 5),
+            torch.linspace(-2, 1, 3),
+        )
+        uvw = np.c_[points.double().numpy(), np.ones(len(points))] @ P.T
+        # KITTI's P2 places pixel centers on integers.
+        expected = torch.from_numpy(uvw[:, :2] / uvw[:, 2:] + 0.5).float()
+
+        ds = Kitti3D(kitti_root, train=False)
+        inputs, _ = ds[0]
+        uv, _ = project_to_image(
+            points, inputs["extrinsics"][0], inputs["intrinsics"][0]
+        )
+        torch.testing.assert_close(uv, expected)
 
     def test_boxes_format(self, kitti_root: Path) -> None:
         ds = Kitti3D(kitti_root, train=True)

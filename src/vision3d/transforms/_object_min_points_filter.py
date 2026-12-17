@@ -29,11 +29,13 @@ class ObjectMinPointsFilter(Transform):
     pass through unchanged. The sample must hold at most one
     ``BoundingBoxes3D`` set. A point inside several boxes counts for each of
     them. With several :class:`~vision3d.tensors.PointCloud3D` (e.g. lidar and
-    radar), counts are summed over all of them. Without any point cloud,
-    every box is kept.
+    radar), counts are summed over all of them. Without any point cloud, or
+    when every point cloud is empty (``[0, C]``), every box is kept.
 
-    Apply it before :class:`~vision3d.transforms.RandomModalityDrop`, which
-    can empty the point cloud and would then drop every box.
+    This transform must be applied before transforms that remove points,
+    such as :class:`~vision3d.transforms.RandomModalityDrop`,
+    :class:`~vision3d.transforms.RandomLidarSectorDrop` and
+    :class:`~vision3d.transforms.ObjectPointsSample`.
 
     Args:
         min_points: Minimum number of points a box must contain to be kept.
@@ -111,7 +113,8 @@ class ObjectMinPointsFilter(Transform):
         self, boxes: BoundingBoxes3D, points: list[PointCloud3D]
     ) -> Tensor:
         raw = boxes.as_subclass(Tensor)
-        if not points or self.min_points == 0:
+        # No point cloud, or only empty ones: no lidar evidence to filter on.
+        if self.min_points == 0 or all(p.shape[0] == 0 for p in points):
             return torch.ones(raw.shape[0], dtype=torch.bool, device=raw.device)
         xyz = torch.cat([p.as_subclass(Tensor)[:, :3] for p in points])
         counts = points_in_boxes_3d(xyz, raw, boxes.format).sum(dim=0)

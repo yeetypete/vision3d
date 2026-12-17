@@ -9,6 +9,7 @@ import pytest
 import torch
 import torchvision
 from common_utils import (
+    check_transform,
     make_fusion_sample,
     make_grid_affine,
     make_grid_mask_3d,
@@ -20,7 +21,7 @@ from torch import Tensor
 from torchvision.transforms import v2 as tv_v2
 from torchvision.transforms.v2 import InterpolationMode
 
-from vision3d.tensors import GridMask3D
+from vision3d.tensors import GridMask3D, PointCloud3D
 from vision3d.transforms import (
     CopyPaste3D,
     RandomFlip3D,
@@ -453,26 +454,44 @@ class TestResampleGrid:
             ResampleGrid(affine=torch.eye(4), size=(8, 8), fill=fill)
 
 
-# Grid kernels raise until implemented instead of passing grids through.
 GEOMETRIC_TRANSFORMS: list[Callable[[], Any]] = [
     lambda: RandomFlip3D(axis="x", p=1.0),
     lambda: RandomTranslate3D(translation_range=1.0, p=1.0),
-    lambda: RandomRotate3D(p=1.0),
+    # Off the z axis, so every row of the affine is rotated.
+    lambda: RandomRotate3D(axis=(1.0, 2.0, 3.0), p=1.0),
     lambda: RandomScale3D(scale_range=(0.9, 1.1), p=1.0),
     lambda: tv_v2.RandomHorizontalFlip(p=1.0),
     lambda: tv_v2.RandomVerticalFlip(p=1.0),
 ]
 
 
-class TestTransformDispatch:
-    @pytest.mark.parametrize("make_transform", GEOMETRIC_TRANSFORMS)
-    def test_geometric_transforms_not_implemented(
-        self, make_transform: Callable[[], Any]
-    ) -> None:
-        sample = {"points": make_point_cloud_3d(), "grid": make_grid_mask_3d()}
-        with pytest.raises(NotImplementedError, match="grids"):
-            make_transform()(sample)
+def _cell_centers(mask: GridMask3D) -> Tensor:
+    steps = [torch.arange(n, dtype=torch.float64, device="cpu") for n in mask.shape[1:]]
+    index = torch.cartesian_prod(*steps)
+    return index @ mask.affine[:3, :3].T + mask.affine[:3, 3]
 
+
+class TestGeometricTransforms:
+    @pytest.mark.parametrize("make_transform", GEOMETRIC_TRANSFORMS)
+    def test_grid_moves_with_points(self, make_transform: Callable[[], Any]) -> None:
+        # A point at each cell center must stay on the center of that cell.
+        mask = make_grid_mask_3d(spatial_shape=(4, 6, 7))
+        points = PointCloud3D(_cell_centers(mask).to(mask.device))
+        out = check_transform(make_transform(), {"points": points, "grid": mask})
+        torch.testing.assert_close(
+            _cell_centers(out["grid"]), out["points"].as_subclass(Tensor).cpu()
+        )
+
+    @pytest.mark.parametrize("make_transform", GEOMETRIC_TRANSFORMS)
+    def test_does_not_modify_input(self, make_transform: Callable[[], Any]) -> None:
+        mask = make_grid_mask_3d(spatial_shape=(4, 6, 7))
+        affine = mask.affine.clone()
+        out = make_transform()({"grid": mask})["grid"]
+        assert torch.equal(mask.affine, affine)
+        assert torch.equal(out.as_subclass(Tensor), mask.as_subclass(Tensor))
+
+
+class TestTransformDispatch:
     @pytest.mark.parametrize(
         "make_transform",
         [

@@ -9,6 +9,8 @@ from torchvision.transforms.v2.functional import (
     register_kernel as _register_kernel,
 )
 from torchvision.transforms.v2.functional._geometry import (
+    _center_crop_compute_crop_anchor,
+    _center_crop_compute_padding,
     _center_crop_parse_output_size,
     _compute_resized_output_size,
     _parse_pad_padding,
@@ -29,6 +31,11 @@ def resize_camera_intrinsics(
     Scales the focal lengths, skew, and principal point so projection
     through the updated intrinsics matches projection through the
     original intrinsics on the resized image.
+
+    .. note::
+        With tensor images, ``InterpolationMode.NEAREST`` misaligns the
+        image content with the updated intrinsics. Use
+        ``InterpolationMode.NEAREST_EXACT`` for nearest-neighbor resampling.
 
     Args:
         inpt: The intrinsics to update.
@@ -90,10 +97,18 @@ def center_crop_camera_intrinsics(
         Updated intrinsics with ``image_size`` set to ``output_size``.
     """
     crop_h, crop_w = _center_crop_parse_output_size(output_size)
-    old_h, old_w = inpt.image_size
-    top = (old_h - crop_h) // 2
-    left = (old_w - crop_w) // 2
-    return crop_camera_intrinsics(inpt, top=top, left=left, height=crop_h, width=crop_w)
+    image_h, image_w = inpt.image_size
+    # For consistency with torchvision image transforms like CenterCrop, a
+    # crop larger than the image pads it first, then crops the padded image.
+    padded = inpt
+    if crop_h > image_h or crop_w > image_w:
+        padding = _center_crop_compute_padding(crop_h, crop_w, image_h, image_w)
+        padded = pad_camera_intrinsics(inpt, padding)
+        image_h, image_w = padded.image_size
+    top, left = _center_crop_compute_crop_anchor(crop_h, crop_w, image_h, image_w)
+    return crop_camera_intrinsics(
+        padded, top=top, left=left, height=crop_h, width=crop_w
+    )
 
 
 @_register_kernel(_F.pad, CameraIntrinsics)
@@ -136,6 +151,11 @@ def resized_crop_camera_intrinsics(
     **kwargs: Any,
 ) -> CameraIntrinsics:
     """Update :class:`~vision3d.tensors.CameraIntrinsics` for a crop followed by a resize.
+
+    .. note::
+        With tensor images, ``InterpolationMode.NEAREST`` misaligns the
+        image content with the updated intrinsics. Use
+        ``InterpolationMode.NEAREST_EXACT`` for nearest-neighbor resampling.
 
     Args:
         inpt: The intrinsics to update.

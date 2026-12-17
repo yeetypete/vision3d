@@ -4,18 +4,20 @@ BUILD := build
 DB := $(BUILD)/compile_commands.json
 UV ?= uv
 CLANG_TIDY ?= run-clang-tidy-22
+# The environment `uv run` uses. The Nix dev shell sets UV_PROJECT_ENVIRONMENT.
+VENV := $(abspath $(or $(UV_PROJECT_ENVIRONMENT),.venv))
 
 # clang cannot parse .cu files against the CCCL a toolkit bundles, so tidy reads
 # the newer one `nvidia-cuda-cccl` installs. See the pin in pyproject.toml.
 ifeq ($(origin CCCL_INCLUDE_DIRS),undefined)
-CCCL_INCLUDE_DIRS := $(wildcard $(CURDIR)/.venv/lib/python*/site-packages/nvidia/cu*/include/cccl)
+CCCL_INCLUDE_DIRS := $(wildcard $(VENV)/lib/python*/site-packages/nvidia/cu*/include/cccl)
 endif
 
 TIDY_ARGS := $(foreach d,$(subst :, ,$(CCCL_INCLUDE_DIRS)),-extra-arg-before=-I$(d))
 
 # Point clang at the CUDA toolkit setup.py builds with.
 CUDA_TOOLKIT_DIR := $(or $(CUDA_HOME),$(CUDA_PATH),$(patsubst %/bin/nvcc,%,\
-    $(firstword $(wildcard $(CURDIR)/.venv/lib/python*/site-packages/nvidia/cu*/bin/nvcc))))
+    $(firstword $(wildcard $(VENV)/lib/python*/site-packages/nvidia/cu*/bin/nvcc))))
 
 TIDY_ARGS += $(if $(CUDA_TOOLKIT_DIR),-extra-arg=--cuda-path=$(CUDA_TOOLKIT_DIR) \
     -extra-arg=-Wno-unused-command-line-argument)
