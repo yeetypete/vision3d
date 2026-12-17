@@ -521,20 +521,6 @@ class TestProjectBox3dToImage:
         )
         torch.testing.assert_close(got.float(), expected)
 
-    def test_camera_on_other_device(
-        self, identity_ext: torch.Tensor, simple_K: torch.Tensor, device: torch.device
-    ) -> None:
-        boxes = torch.tensor([_box(0.0, 0.0, 10.0)])
-        got = project_box3d_to_image(
-            boxes, FMT, identity_ext.cpu(), simple_K.cpu(), IMAGE_SIZE
-        )
-        expected = project_box3d_to_image(
-            boxes, FMT, identity_ext, simple_K, IMAGE_SIZE
-        )
-        for g, e in zip(got, expected, strict=True):
-            assert g.device == boxes.device
-            torch.testing.assert_close(g, e)
-
     def test_intrinsics_last_row_is_unused(
         self, identity_ext: torch.Tensor, simple_K: torch.Tensor
     ) -> None:

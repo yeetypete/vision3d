@@ -103,14 +103,14 @@ def project_box3d_to_image(
 def _promote(
     boxes: Tensor, extrinsics: Tensor, intrinsics: Tensor
 ) -> tuple[Tensor, Tensor, Tensor, torch.dtype]:
-    """Check the inputs and bring them to a common dtype, device and batch shape.
+    """Check the inputs and bring them to a common dtype and batch shape.
 
     Returns:
         ``(boxes, extrinsics, intrinsics, out_dtype)``: the inputs in the
-        promoted floating point dtype of all three, on the device of
-        ``boxes``, with the camera batch dimensions broadcast against each
-        other; and the dtype of the outputs, which is that of ``boxes`` when
-        it is floating point and the promoted dtype otherwise.
+        promoted floating point dtype of all three, with the camera batch
+        dimensions broadcast against each other; and the dtype of the
+        outputs, which is that of ``boxes`` when it is floating point and the
+        promoted dtype otherwise.
 
     Raises:
         ValueError: If ``boxes`` is not ``[N, K]``, ``extrinsics`` is not
@@ -141,8 +141,8 @@ def _promote(
     out_dtype = boxes.dtype if boxes.dtype.is_floating_point else dtype
     return (
         boxes.to(dtype),
-        extrinsics.to(boxes.device, dtype).expand(*batch, 4, 4),
-        intrinsics.to(boxes.device, dtype).expand(*batch, 3, 3),
+        extrinsics.to(dtype).expand(*batch, 4, 4),
+        intrinsics.to(dtype).expand(*batch, 3, 3),
         out_dtype,
     )
 
