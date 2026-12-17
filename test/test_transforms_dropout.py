@@ -15,6 +15,7 @@ from vision3d.transforms import (
     RandomModalityDrop,
     Transform,
 )
+from vision3d.transforms._dropout import _has_data
 from vision3d.transforms.functional import (
     crop_sector_points,
     crop_sector_points_point_cloud,
@@ -381,6 +382,36 @@ class TestRandomModalityDrop:
         sample["points"] = PointCloud3D(sample["points"][:0])
         out = RandomModalityDrop(weights={CameraImages: 1.0}, p=1.0)(sample)
         assert out["images"] is sample["images"]
+
+    def test_zero_filled_cameras_not_counted_as_present(self) -> None:
+        sample = _bright_fusion_sample()
+        sample["images"] = CameraImages(torch.zeros_like(sample["images"]))
+        out = RandomModalityDrop(weights={PointCloud3D: 1.0}, p=1.0)(sample)
+        assert out["points"] is sample["points"]
+
+    def test_partially_dropped_cameras_still_present(self) -> None:
+        sample = _bright_fusion_sample()
+        sample["images"] = drop_cameras(sample["images"], indices=[0])
+        out = RandomModalityDrop(weights={PointCloud3D: 1.0}, p=1.0)(sample)
+        assert out["points"].shape[0] == 0
+
+    def test_after_camera_drop_of_all_cameras(self) -> None:
+        sample = _bright_fusion_sample()
+        num_cameras = sample["images"].shape[0]
+        sample = RandomCameraDrop(num_cameras=num_cameras, p=1.0)(sample)
+        out = RandomModalityDrop(weights={PointCloud3D: 1.0}, p=1.0)(sample)
+        assert out["points"] is sample["points"]
+
+    def test_has_data_rejects_unsupported_modality(self) -> None:
+        with pytest.raises(TypeError, match="Unsupported modality type Tensor"):
+            _has_data(torch.zeros(3))
+
+    def test_applied_twice_never_empties_sample(self) -> None:
+        torch.manual_seed(0)
+        transform = RandomModalityDrop(p=1.0)
+        for _ in range(200):
+            out = transform(transform(_bright_fusion_sample()))
+            assert out["points"].shape[0] > 0 or not _dropped(out["images"]).all()
 
     @pytest.mark.parametrize(
         "weights",

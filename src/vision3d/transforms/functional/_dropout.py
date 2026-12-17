@@ -11,6 +11,21 @@ from vision3d.tensors import CameraImages, PointCloud3D
 from ._registry import _get_kernel, register_kernel
 
 
+def _empty_cameras(images: Tensor) -> Tensor:
+    """Return which cameras hold no data.
+
+    Dropped cameras are zero-filled (see :func:`drop_cameras`), so a camera
+    whose image is entirely zero is treated as dropped.
+
+    Args:
+        images: Multi-camera images ``[..., C, H, W]``.
+
+    Returns:
+        Bool mask ``[...]``, ``True`` where a camera's image is all zeros.
+    """
+    return (images.flatten(-3) == 0).all(dim=-1)
+
+
 def drop_cameras(inpt: Tensor, *, indices: Sequence[int]) -> Tensor:
     """Zero-fill the images of the cameras at ``indices``.
 

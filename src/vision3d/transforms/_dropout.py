@@ -8,7 +8,12 @@ import torch
 from vision3d.tensors import CameraImages, PointCloud3D
 
 from ._transform import _RandomApplyTransform
-from .functional._dropout import crop_sector_points, drop_cameras, drop_points
+from .functional._dropout import (
+    _empty_cameras,
+    crop_sector_points,
+    drop_cameras,
+    drop_points,
+)
 
 
 class RandomCameraDrop(_RandomApplyTransform):
@@ -189,6 +194,26 @@ class RandomLidarSectorDrop(_RandomApplyTransform):
 _MODALITIES: tuple[type, ...] = (CameraImages, PointCloud3D)
 
 
+def _has_data(inpt: Any) -> bool:
+    """Return whether a modality input still holds data.
+
+    Images hold data if at least one camera is not all zeros.
+    Point clouds hold data if they have a point.
+
+    Raises:
+        TypeError: If ``inpt`` is not one of the supported modality types.
+    """
+    if isinstance(inpt, CameraImages):
+        return not bool(_empty_cameras(inpt).all())
+    if isinstance(inpt, PointCloud3D):
+        return inpt.shape[0] > 0
+    msg = (
+        f"Unsupported modality type {type(inpt).__name__}, expected one of "
+        f"{', '.join(t.__name__ for t in _MODALITIES)}."
+    )
+    raise TypeError(msg)
+
+
 class RandomModalityDrop(_RandomApplyTransform):
     """Drop one whole modality with probability ``p``.
 
@@ -200,8 +225,9 @@ class RandomModalityDrop(_RandomApplyTransform):
 
     At most one modality is dropped, and only if at least two are present,
     so a sample never loses all of its inputs. A modality counts as present
-    if at least one of its inputs is non-empty. Single-modality samples pass
-    through unchanged.
+    if at least one of its inputs holds data: a point cloud with at least one
+    point, or images with at least one camera that is not all zeros.
+    Single-modality samples pass through unchanged.
 
     This transform must be applied after
     :class:`~vision3d.transforms.CopyPaste3D`, which would paste points back
@@ -250,7 +276,7 @@ class RandomModalityDrop(_RandomApplyTransform):
         present = [
             t
             for t in _MODALITIES
-            if any(isinstance(inpt, t) and inpt.shape[0] > 0 for inpt in flat_inputs)
+            if any(isinstance(inpt, t) and _has_data(inpt) for inpt in flat_inputs)
         ]
         # With every modality present, __init__ guarantees a positive weight.
         if len(present) < len(_MODALITIES):
