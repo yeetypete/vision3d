@@ -267,14 +267,16 @@ def _batch_hull_masks(
     uv, empty = _project_visible_faces(
         boxes, fmt, extrinsics, intrinsics, (img_h, img_w)
     )  # [N, M, 6, V, 2], [N, M, 6]
-    visible = (~empty).any(dim=-1).tolist()
+    # The hulls are computed in Python: copy once, not once per box.
+    uv, in_view = uv.cpu(), ~empty.cpu()
+    visible = in_view.any(dim=-1).tolist()
     results: list[list[_HullMaskResult | None]] = []
     for cam_idx in range(uv.shape[0]):
         cam_results: list[_HullMaskResult | None] = [None] * boxes.shape[0]
         for i, box_visible in enumerate(visible[cam_idx]):
             if box_visible:
                 # A set, as neighboring faces share vertices.
-                vertices = uv[cam_idx, i][~empty[cam_idx, i]].flatten(0, 1).tolist()
+                vertices = uv[cam_idx, i][in_view[cam_idx, i]].flatten(0, 1).tolist()
                 points = list({(u, v) for u, v in vertices})
                 cam_results[i] = _hull_mask(points, img_h, img_w, boxes.device)
         results.append(cam_results)
