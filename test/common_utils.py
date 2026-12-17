@@ -1,7 +1,5 @@
-import functools
 import math
 import pickle
-from collections.abc import Callable
 from typing import Any
 
 import torch
@@ -18,7 +16,6 @@ from vision3d.tensors import (
     PointCloud3D,
 )
 from vision3d.transforms import Transform
-from vision3d.transforms.functional import crop_sector_points, drop_points
 
 ALL_BOX_FORMATS = list(BoundingBox3DFormat)
 ROTATED_BOX_FORMATS = [f for f in ALL_BOX_FORMATS if BoundingBox3DFormat.is_rotated(f)]
@@ -235,25 +232,6 @@ def make_grid_mask_3d(
     else:
         data = torch.randint(0, num_classes, shape, dtype=dtype)
     return GridMask3D(data, affine=make_grid_affine())
-
-
-def _crop_sector_z(
-    points: torch.Tensor, *, fov: float, invert: bool = False
-) -> torch.Tensor:
-    axis = torch.tensor([0.0, 0.0, 1.0], device=points.device)
-    return crop_sector_points(points, axis=axis, center=0.0, fov=fov, invert=invert)
-
-
-# Modality-dropout outputs a point transform must handle. Each entry maps a
-# full point cloud to what the dropout transforms can hand on: the cloud
-# unchanged, the lidar dropped entirely, a lidar sector kept, and a sector drop
-# that removes every point.
-POINT_DROPOUT_SCENARIOS: dict[str, Callable[[torch.Tensor], torch.Tensor]] = {
-    "full": lambda points: points,
-    "lidar_dropped": drop_points,
-    "sector": functools.partial(_crop_sector_z, fov=math.pi / 2),
-    "sector_empty": functools.partial(_crop_sector_z, fov=2 * math.pi, invert=True),
-}
 
 
 def make_lidar_sample(
