@@ -62,24 +62,10 @@ def project_box3d_to_image(
     if near <= 0:
         raise ValueError(f"near must be positive, got {near}")
     _check_image_size(image_size)
-    boxes, extrinsics, intrinsics, out_dtype = _promote(boxes, extrinsics, intrinsics)
     height, width = image_size
-
-    polygons = _box_faces_in_camera(boxes, format, extrinsics)  # [..., N, 6, 4, 3]
-    empty = torch.zeros(polygons.shape[:-2], dtype=torch.bool, device=boxes.device)
-    for normal in _fov_planes(intrinsics, image_size):
-        polygons, empty = _clip_polygons(polygons, empty, normal, 0.0)
-
-    # The field of view already excludes everything behind the camera; this
-    # only avoids dividing by a zero depth.
-    normal_near = torch.tensor([0.0, 0.0, 1.0], dtype=boxes.dtype, device=boxes.device)
-    polygons, empty = _clip_polygons(polygons, empty, normal_near, -near)
-
-    # Faces entirely out of view hold arbitrary points; give them a safe
-    # depth. They are excluded below.
-    depth = polygons[..., 2].masked_fill(empty.unsqueeze(-1), 1.0)
-    k_uv = intrinsics[..., None, None, :2, :].mT  # [..., 1, 1, 3, 2]
-    uv = (polygons @ k_uv) / depth.unsqueeze(-1)  # [..., N, 6, 9, 2]
+    uv, empty = _project_visible_faces(
+        boxes, format, extrinsics, intrinsics, image_size, near
+    )
 
     skip = empty[..., None, None]
     uv_min = uv.masked_fill(skip, torch.inf).amin(dim=-2)  # [..., N, 6, 2]
@@ -94,26 +80,68 @@ def project_box3d_to_image(
     # plane through the camera projects to a line up to rounding, so require
     # its width across its longest extent, and the extent of the box, to be
     # above the rounding error of pixel coordinates.
-    tol = 16 * torch.finfo(boxes.dtype).eps * max(width, height)
+    tol = 16 * torch.finfo(uv.dtype).eps * max(width, height)
     length = (uv_max - uv_min).amax(dim=-1).masked_fill(empty, 0.0)  # [..., N, 6]
     face_area = _polygon_area(uv).masked_fill(empty, 0.0)  # [..., N, 6]
     has_area = (face_area > tol * length).any(dim=-1)
     valid = has_area & (x2 - x1 > tol) & (y2 - y1 > tol)  # [..., N]
     boxes_2d = boxes_2d.masked_fill(~valid.unsqueeze(-1), 0.0)
+    out_dtype = boxes.dtype if boxes.is_floating_point() else boxes_2d.dtype
     return boxes_2d.to(out_dtype), valid
+
+
+def _project_visible_faces(
+    boxes: Tensor,
+    format: BoundingBox3DFormat,
+    extrinsics: Tensor,
+    intrinsics: Tensor,
+    image_size: tuple[int, int],
+    near: float = 0.01,
+) -> tuple[Tensor, Tensor]:
+    """Project the visible part of each face of 3D bounding boxes.
+
+    The convex hull of the vertices of a box is the outline of its visible part.
+
+    Args:
+        boxes: 3D bounding boxes in the source frame ``[N, K]``.
+        format: Format of the bounding boxes.
+        extrinsics: Source-to-camera transformations ``[..., 4, 4]``.
+        intrinsics: Camera intrinsic matrices ``[..., 3, 3]``.
+        image_size: Image height and width in pixels as ``(height, width)``.
+        near: Minimum camera-frame depth of the visible part of a box.
+
+    Returns:
+        ``(uv, empty)`` with the pixel coordinates ``[..., N, 6, 9, 2]`` of the
+        face vertices in cyclic order, in at least single precision, and a
+        mask ``[..., N, 6]`` of the faces out of view, whose vertices are
+        arbitrary.
+    """
+    boxes, extrinsics, intrinsics = _promote(boxes, extrinsics, intrinsics)
+    polygons = _box_faces_in_camera(boxes, format, extrinsics)  # [..., N, 6, 4, 3]
+    empty = torch.zeros(polygons.shape[:-2], dtype=torch.bool, device=boxes.device)
+    for normal in _fov_planes(intrinsics, image_size):
+        polygons, empty = _clip_polygons(polygons, empty, normal, 0.0)
+
+    # The field of view already excludes everything behind the camera; this
+    # only avoids dividing by a zero depth.
+    normal_near = torch.tensor([0.0, 0.0, 1.0], dtype=boxes.dtype, device=boxes.device)
+    polygons, empty = _clip_polygons(polygons, empty, normal_near, -near)
+
+    # Faces out of view hold arbitrary points; give them a safe depth.
+    depth = polygons[..., 2].masked_fill(empty.unsqueeze(-1), 1.0)
+    k_uv = intrinsics[..., None, None, :2, :].mT  # [..., 1, 1, 3, 2]
+    return (polygons @ k_uv) / depth.unsqueeze(-1), empty
 
 
 def _promote(
     boxes: Tensor, extrinsics: Tensor, intrinsics: Tensor
-) -> tuple[Tensor, Tensor, Tensor, torch.dtype]:
+) -> tuple[Tensor, Tensor, Tensor]:
     """Check the inputs and bring them to a common dtype and batch shape.
 
     Returns:
-        ``(boxes, extrinsics, intrinsics, out_dtype)``: the inputs in the
-        promoted dtype of all three, at least single precision, with the
-        camera batch dimensions broadcast against each other; and the dtype
-        of the outputs, which is that of ``boxes`` when it is floating point
-        and the promoted dtype otherwise.
+        ``(boxes, extrinsics, intrinsics)`` in their promoted dtype, at least
+        single precision, with the camera batch dimensions broadcast against
+        each other.
 
     Raises:
         ValueError: If ``boxes`` is not ``[N, K]``, ``extrinsics`` is not
@@ -140,12 +168,10 @@ def _promote(
     dtype = torch.float32
     for tensor in (boxes, extrinsics, intrinsics):
         dtype = torch.promote_types(dtype, tensor.dtype)
-    out_dtype = boxes.dtype if boxes.dtype.is_floating_point else dtype
     return (
         boxes.to(dtype),
         extrinsics.to(dtype).expand(*batch, 4, 4),
         intrinsics.to(dtype).expand(*batch, 3, 3),
-        out_dtype,
     )
 
 
