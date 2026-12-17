@@ -54,7 +54,7 @@
           pkgs = nixpkgs.legacyPackages.${system};
         in
         (pkgs.callPackage pyproject-nix.build.packages {
-          python = pkgs.python314;
+          python = pkgs.python315;
         }).overrideScope
           (
             lib.composeManyExtensions [
@@ -84,7 +84,7 @@
         in
         {
           # Use the host compiler that matches the CUDA version of the wheels.
-          default = pkgs.mkShell.override { stdenv = pkgs.cudaPackages_13_0.backendStdenv; } {
+          default = pkgs.mkShell.override { stdenv = pkgs.cudaPackages_13_2.backendStdenv; } {
             packages = [
               virtualenv
               pkgs.uv

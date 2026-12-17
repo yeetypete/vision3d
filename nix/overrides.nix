@@ -23,7 +23,6 @@ in
       final.nvidia-cudnn-cu13
       final.nvidia-cufft
       final.nvidia-cufile
-      final.nvidia-curand
       final.nvidia-cusolver
       final.nvidia-cusparse
       final.nvidia-cusparselt-cu13
@@ -41,7 +40,7 @@ in
   };
 
   vision3d =
-    (prev.vision3d.override { stdenv = pkgs.cudaPackages_13_0.backendStdenv; }).overrideAttrs
+    (prev.vision3d.override { stdenv = pkgs.cudaPackages_13_2.backendStdenv; }).overrideAttrs
       {
         # Only trigger a rebuild on changes to files used by the build.
         src = pkgs.lib.fileset.toSource {
