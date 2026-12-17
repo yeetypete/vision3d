@@ -1,0 +1,527 @@
+"""Tests for project_box3d_to_image op."""
+
+import itertools
+import math
+
+import pytest
+import shapely
+import torch
+
+from vision3d.ops import (
+    box3d_convert,
+    box3d_corners,
+    project_box3d_to_image,
+    project_to_image,
+)
+from vision3d.tensors import BoundingBox3DFormat
+
+FMT = BoundingBox3DFormat.XYZLWHYPR
+IMAGE_SIZE = (480, 640)
+
+
+@pytest.fixture
+def identity_ext() -> torch.Tensor:
+    return torch.eye(4)
+
+
+@pytest.fixture
+def simple_K() -> torch.Tensor:
+    K = torch.eye(3)
+    K[0, 0] = 500.0  # fx
+    K[1, 1] = 500.0  # fy
+    K[0, 2] = 320.0  # cx
+    K[1, 2] = 240.0  # cy
+    return K
+
+
+def _box(x: float, y: float, z: float, size: float = 1.0) -> list[float]:
+    return [x, y, z, size, size, size, 0.0, 0.0, 0.0]
+
+
+def _random_scene(
+    seed: int, n: int, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Random 9-DoF boxes around a camera, and a random source-to-camera pose.
+
+    The boxes are drawn in the camera frame, so that many are in front of,
+    behind, straddling, or beside the camera, then moved to the source frame.
+
+    Returns:
+        ``(boxes, extrinsics)`` with boxes ``[n, 9]`` in ``XYZLWHYPR``.
+    """
+    with torch.device("cpu"):
+        boxes, ext = _random_scene_cpu(seed, n)
+    return boxes.to(device), ext.to(device)
+
+
+def _random_scene_cpu(seed: int, n: int) -> tuple[torch.Tensor, torch.Tensor]:
+    g = torch.Generator().manual_seed(seed)
+
+    def uniform(low: float, high: float, *shape: int) -> torch.Tensor:
+        return low + (high - low) * torch.rand(*shape, generator=g)
+
+    rot_vec = uniform(-math.pi, math.pi, 3)
+    skew = torch.zeros(3, 3)
+    skew[0, 1], skew[0, 2], skew[1, 2] = -rot_vec[2], rot_vec[1], -rot_vec[0]
+    rot = torch.linalg.matrix_exp(skew - skew.T)
+    ext = torch.eye(4)
+    ext[:3, :3] = rot
+    ext[:3, 3] = uniform(-2.0, 2.0, 3)
+
+    centers_cam = torch.stack(
+        [uniform(-8, 8, n), uniform(-6, 6, n), uniform(-3, 12, n)], dim=-1
+    )
+    centers = (centers_cam - ext[:3, 3]) @ rot  # camera to source frame
+    boxes = torch.cat(
+        [centers, uniform(0.3, 5.0, n, 3), uniform(-math.pi, math.pi, n, 3)], dim=-1
+    )
+    return boxes, ext
+
+
+def _reference(
+    box: torch.Tensor,
+    ext: torch.Tensor,
+    intrinsics: torch.Tensor,
+    image_size: tuple[int, int],
+    near: float,
+) -> tuple[float, ...] | None:
+    """Extent of the visible part of one box by polygon intersection.
+
+    The projected box is the convex hull of the corners in front of the plane
+    ``z = near`` and the points where the segments between corners cross it.
+
+    Returns:
+        The extent, or ``None`` when no area of the hull is in the image.
+    """
+    corners = box3d_corners(box[None], FMT)[0]
+    _uv, depth = project_to_image(corners, ext, intrinsics)
+    points = list(corners[depth >= near])
+    for i, j in itertools.combinations(range(8), 2):
+        if (depth[i] - near) * (depth[j] - near) < 0:
+            s = (near - depth[i]) / (depth[j] - depth[i])
+            points.append(corners[i] + s * (corners[j] - corners[i]))
+    if not points:
+        return None
+    uv, _depth = project_to_image(torch.stack(points), ext, intrinsics)
+    height, width = image_size
+    hull = shapely.MultiPoint(uv.tolist()).convex_hull
+    visible = hull.intersection(shapely.box(0, 0, width, height))
+    return visible.bounds if visible.area > 0 else None
+
+
+class TestProjectBox3dToImage:
+    def test_box_in_front_matches_projected_corners(
+        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        boxes = torch.tensor([[0.2, -0.1, 10.0, 1.0, 2.0, 1.5, 0.3, 0.2, 0.1]])
+        boxes_2d, valid = project_box3d_to_image(
+            boxes, FMT, identity_ext, simple_K, IMAGE_SIZE
+        )
+        uv, _ = project_to_image(box3d_corners(boxes, FMT)[0], identity_ext, simple_K)
+        expected = torch.cat([uv.amin(dim=0), uv.amax(dim=0)])
+        torch.testing.assert_close(boxes_2d[0], expected)
+        assert valid.tolist() == [True]
+
+    @pytest.mark.parametrize(
+        "angles",
+        [
+            pytest.param((0.0, 0.0, 0.0), id="z+"),
+            pytest.param((0.0, math.pi, 0.0), id="z-"),
+            pytest.param((0.0, -math.pi / 2, 0.0), id="x+"),
+            pytest.param((0.0, math.pi / 2, 0.0), id="x-"),
+            pytest.param((0.0, 0.0, math.pi / 2), id="y+"),
+            pytest.param((0.0, 0.0, -math.pi / 2), id="y-"),
+        ],
+    )
+    def test_each_face_is_visible(
+        self,
+        angles: tuple[float, float, float],
+        identity_ext: torch.Tensor,
+        simple_K: torch.Tensor,
+    ) -> None:
+        # From inside the box the camera sees only one face, without its edges.
+        # The corners behind the camera have no pixel coordinates.
+        boxes = torch.tensor([[0.0, 0.0, 0.0, 4.0, 4.0, 4.0, *angles]])
+        boxes_2d, valid = project_box3d_to_image(
+            boxes, FMT, identity_ext, simple_K, IMAGE_SIZE
+        )
+        assert valid.tolist() == [True]
+        torch.testing.assert_close(boxes_2d[0], torch.tensor([0.0, 0.0, 640.0, 480.0]))
+
+    @pytest.mark.parametrize(
+        "center",
+        [
+            pytest.param((0.0, 0.0, -10.0), id="behind"),
+            pytest.param((100.0, 0.0, 10.0), id="beside"),
+        ],
+    )
+    def test_box_out_of_view_is_invalid(
+        self,
+        center: tuple[float, float, float],
+        identity_ext: torch.Tensor,
+        simple_K: torch.Tensor,
+    ) -> None:
+        boxes_2d, valid = project_box3d_to_image(
+            torch.tensor([_box(*center)]), FMT, identity_ext, simple_K, IMAGE_SIZE
+        )
+        assert valid.tolist() == [False]
+        assert (boxes_2d == 0).all()
+
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+    def test_flat_box_edge_on_off_axis_is_invalid(
+        self, dtype: torch.dtype, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        # Flat boxes (no extent in x) pitched so that their planes pass
+        # through the camera, off the optical axis: they project to lines up
+        # to rounding.
+        with torch.device("cpu"):
+            g = torch.Generator().manual_seed(0)
+            xy = torch.rand(64, 2, generator=g, dtype=torch.float64) * 4 - 2
+            z = 4 + 6 * torch.rand(64, generator=g, dtype=torch.float64)
+        pitch = torch.atan2(xy[:, 0], z)
+        ones, zeros = torch.ones_like(z), torch.zeros_like(z)
+        boxes = torch.stack([*xy.T, z, zeros, ones, ones, zeros, pitch, zeros], -1)
+        boxes_2d, valid = project_box3d_to_image(
+            boxes.to(identity_ext.device, dtype),
+            FMT,
+            identity_ext.to(dtype),
+            simple_K.to(dtype),
+            IMAGE_SIZE,
+        )
+        assert not valid.any()
+        assert (boxes_2d == 0).all()
+
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+    @pytest.mark.parametrize("yaw", [0.0, 0.3, 0.5, 1.0, math.pi / 4, 2.0])
+    def test_flat_box_edge_on_axis_is_invalid(
+        self,
+        yaw: float,
+        dtype: torch.dtype,
+        identity_ext: torch.Tensor,
+        simple_K: torch.Tensor,
+    ) -> None:
+        # A flat box on the optical axis, turned about it: it projects to a
+        # line. When diagonal, its extent is nonzero in both u and v, and its
+        # area is nonzero only by rounding.
+        boxes = torch.tensor([[0.0, 0.0, 10.0, 1.0, 0.0, 1.0, yaw, 0.0, 0.0]])
+        boxes_2d, valid = project_box3d_to_image(
+            boxes.to(dtype), FMT, identity_ext.to(dtype), simple_K.to(dtype), IMAGE_SIZE
+        )
+        assert valid.tolist() == [False]
+        assert (boxes_2d == 0).all()
+
+    @pytest.mark.parametrize("width", [1e-3, 1e-2, 1e-1])
+    def test_thin_box_is_valid(
+        self, width: float, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        # A thin pole seen diagonally covers a sliver of the image (0.05 px
+        # wide at 1 mm), which is still visible area.
+        boxes = torch.tensor([[0.0, 0.0, 10.0, 1.0, width, 1.0, 0.5, 0.0, 0.0]])
+        _boxes_2d, valid = project_box3d_to_image(
+            boxes, FMT, identity_ext, simple_K, IMAGE_SIZE
+        )
+        assert valid.tolist() == [True]
+
+    @pytest.mark.parametrize(
+        ("box", "expected"),
+        [
+            # A flat box at depth 10 spanning u and v in [-25, 25].
+            pytest.param(
+                [-6.4, -4.8, 10.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 25.0, 25.0],
+                id="top-left",
+            ),
+            # Spans x in [0, 20] and z in [9, 11], far beyond the right image
+            # border. Its extent is that of the near face, cut at the border.
+            pytest.param(
+                [10.0, 0.0, 10.0, 20.0, 1.0, 2.0, 0.0, 0.0, 0.0],
+                [320.0, 240 - 500 / 18, 640.0, 240 + 500 / 18],
+                id="right",
+            ),
+            # A flat square turned 45 degrees at depth 10 projects to a diamond
+            # with half-diagonal 50 px around (650, -10), just beyond the image
+            # corner. Its visible part is the triangle (610, 0), (640, 0),
+            # (640, 30). Clamping the extent of its corners to the image would
+            # give the looser box (600, 0, 640, 40).
+            pytest.param(
+                [6.6, -5.0, 10.0, 2**0.5, 2**0.5, 0.0, math.pi / 4, 0.0, 0.0],
+                [610.0, 0.0, 640.0, 30.0],
+                id="top-right-diamond",
+            ),
+        ],
+    )
+    def test_box_across_image_border(
+        self,
+        box: list[float],
+        expected: list[float],
+        identity_ext: torch.Tensor,
+        simple_K: torch.Tensor,
+    ) -> None:
+        boxes_2d, valid = project_box3d_to_image(
+            torch.tensor([box]), FMT, identity_ext, simple_K, IMAGE_SIZE
+        )
+        assert valid.tolist() == [True]
+        torch.testing.assert_close(boxes_2d[0], torch.tensor(expected))
+
+    @pytest.mark.parametrize("seed", range(2))
+    def test_matches_reference(self, seed: int, device: torch.device) -> None:
+        near = 0.5
+        image_size = (120, 160)
+        intrinsics = torch.tensor(
+            # Skewed, with an off-center principal point.
+            [[100.0, 5.0, 70.0], [0.0, 90.0, 50.0], [0.0, 0.0, 1.0]]
+        )
+        boxes, ext = _random_scene(seed, 32, device)
+        boxes_2d, valid = project_box3d_to_image(
+            boxes, FMT, ext, intrinsics, image_size, near=near
+        )
+
+        checked = 0
+        for i in range(len(boxes)):
+            ref = _reference(
+                boxes[i].double(), ext.double(), intrinsics.double(), image_size, near
+            )
+            if not valid[i]:
+                # Nothing visible, or only a sliver without area.
+                if ref is not None:
+                    u1, v1, u2, v2 = ref
+                    assert (u2 - u1) * (v2 - v1) < 1e-6, f"box {i}"
+                continue
+            assert ref is not None, f"box {i}"
+            torch.testing.assert_close(
+                boxes_2d[i],
+                torch.tensor(ref, dtype=boxes_2d.dtype),
+                atol=1e-3,
+                rtol=1e-5,
+                msg=f"box {i}",
+            )
+            checked += 1
+        assert checked >= 5, "the scene must have visible boxes"
+
+    def test_rows_are_independent(
+        self, simple_K: torch.Tensor, device: torch.device
+    ) -> None:
+        boxes, ext = _random_scene(0, 32, device)
+        boxes = torch.cat([boxes, torch.zeros(1, 9)])  # degenerate point box
+        batched = project_box3d_to_image(boxes, FMT, ext, simple_K, IMAGE_SIZE)
+        rows = [
+            project_box3d_to_image(box[None], FMT, ext, simple_K, IMAGE_SIZE)
+            for box in boxes
+        ]
+        for got, expected in zip(batched, map(torch.cat, zip(*rows)), strict=True):
+            torch.testing.assert_close(got, expected)
+        assert batched[1].any()
+        assert not batched[1].all()
+
+    def test_all_formats_agree(
+        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        boxes = {
+            BoundingBox3DFormat.XYZXYZ: [[-0.5, -1.0, 9.0, 0.5, 1.0, 11.0]],
+            BoundingBox3DFormat.XYZLWH: [[0.0, 0.0, 10.0, 1.0, 2.0, 2.0]],
+            BoundingBox3DFormat.XYZLWHY: [[0.0, 0.0, 10.0, 1.0, 2.0, 2.0, 0.0]],
+            BoundingBox3DFormat.XYZLWHYPR: [[0.0, 0.0, 10.0, 1.0, 2.0, 2.0, 0, 0, 0]],
+            BoundingBox3DFormat.XYZLWHQ: [[0.0, 0.0, 10.0, 1.0, 2.0, 2.0, 1, 0, 0, 0]],
+        }
+        results = [
+            project_box3d_to_image(
+                torch.tensor(b, dtype=torch.float32),
+                fmt,
+                identity_ext,
+                simple_K,
+                IMAGE_SIZE,
+            )[0]
+            for fmt, b in boxes.items()
+        ]
+        for result in results[1:]:
+            torch.testing.assert_close(result, results[0])
+
+    @pytest.mark.parametrize(
+        "dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64]
+    )
+    def test_dtype(
+        self, dtype: torch.dtype, simple_K: torch.Tensor, device: torch.device
+    ) -> None:
+        # Only the inputs and the output are rounded to the dtype.
+        boxes, ext = _random_scene(0, 32, device)
+        boxes, ext, K = boxes.to(dtype), ext.to(dtype), simple_K.to(dtype)
+        boxes_2d, valid = project_box3d_to_image(boxes, FMT, ext, K, IMAGE_SIZE)
+        expected, expected_valid = project_box3d_to_image(
+            boxes.double(), FMT, ext.double(), K.double(), IMAGE_SIZE
+        )
+        assert valid.any()
+        assert torch.equal(valid, expected_valid)
+        rtol = 2 * torch.finfo(dtype).eps
+        torch.testing.assert_close(boxes_2d, expected.to(dtype), atol=1e-3, rtol=rtol)
+
+    def test_quaternion_format_matches_euler(
+        self, simple_K: torch.Tensor, device: torch.device
+    ) -> None:
+        boxes, ext = _random_scene(0, 64, device)
+        boxes_q = box3d_convert(boxes, FMT, BoundingBox3DFormat.XYZLWHQ)
+        expected = project_box3d_to_image(boxes, FMT, ext, simple_K, IMAGE_SIZE)
+        got = project_box3d_to_image(
+            boxes_q, BoundingBox3DFormat.XYZLWHQ, ext, simple_K, IMAGE_SIZE
+        )
+        torch.testing.assert_close(got[0], expected[0], atol=1e-3, rtol=1e-5)
+        assert torch.equal(got[1], expected[1])
+
+    def test_integer_boxes_give_float(
+        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        # Pixel coordinates are not rounded to the integer dtype of the boxes.
+        fmt = BoundingBox3DFormat.XYZLWH
+        boxes = torch.tensor([[10, 0, 10, 20, 1, 2]])
+        got, valid = project_box3d_to_image(
+            boxes, fmt, identity_ext, simple_K, IMAGE_SIZE
+        )
+        expected, _ = project_box3d_to_image(
+            boxes.float(), fmt, identity_ext, simple_K, IMAGE_SIZE
+        )
+        assert got.dtype == torch.float32
+        assert valid.tolist() == [True]
+        torch.testing.assert_close(got, expected)
+        # Integer cameras too.
+        got, _ = project_box3d_to_image(
+            boxes, fmt, identity_ext.long(), simple_K.long(), IMAGE_SIZE
+        )
+        assert got.dtype == torch.float32
+        torch.testing.assert_close(got, expected)
+
+    def test_mixed_dtype(
+        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        # float64 boxes (common from numpy) with float32 camera matrices.
+        boxes = torch.tensor([_box(1.0, 0.0, 0.5, size=2.0)], dtype=torch.float64)
+        got = project_box3d_to_image(boxes, FMT, identity_ext, simple_K, IMAGE_SIZE)
+        expected = project_box3d_to_image(
+            boxes, FMT, identity_ext.double(), simple_K.double(), IMAGE_SIZE
+        )
+        for g, e in zip(got, expected, strict=True):
+            torch.testing.assert_close(g, e)
+
+    def test_intrinsics_last_row_is_unused(
+        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        # As in project_to_image, pixels are divided by the depth.
+        boxes = torch.tensor([_box(6.0, 0.0, 10.0, size=2.0)])
+        K = simple_K.clone()
+        K[2] = torch.tensor([0.1, -0.2, 3.0])
+        got = project_box3d_to_image(boxes, FMT, identity_ext, K, IMAGE_SIZE)
+        expected = project_box3d_to_image(
+            boxes, FMT, identity_ext, simple_K, IMAGE_SIZE
+        )
+        for g, e in zip(got, expected, strict=True):
+            torch.testing.assert_close(g, e)
+
+    def test_batched_cameras(
+        self, simple_K: torch.Tensor, device: torch.device
+    ) -> None:
+        # Each camera gives the result of projecting with it alone. The
+        # intrinsics broadcast over the first batch dimension.
+        boxes, _ext = _random_scene(0, 32, device)
+        ext = torch.stack([_random_scene(seed, 1, device)[1] for seed in range(6)])
+        K = simple_K.repeat(3, 1, 1)
+        K[0, :2] *= 0.5  # another focal length
+        boxes_2d, valid = project_box3d_to_image(
+            boxes, FMT, ext.view(2, 3, 4, 4), K, IMAGE_SIZE
+        )
+        assert boxes_2d.shape == (2, 3, 32, 4)
+        assert valid.shape == (2, 3, 32)
+        for c in range(6):
+            single = project_box3d_to_image(boxes, FMT, ext[c], K[c % 3], IMAGE_SIZE)
+            torch.testing.assert_close(
+                boxes_2d.view(6, 32, 4)[c], single[0], atol=1e-3, rtol=1e-5
+            )
+            assert torch.equal(valid.view(6, 32)[c], single[1])
+        assert valid.any()
+
+    @pytest.mark.parametrize(
+        ("box_shape", "ext_shape", "k_shape", "match"),
+        [
+            ((1, 9), (4, 3), (3, 3), "extrinsics"),
+            ((1, 9), (4, 4), (2, 3), "intrinsics"),
+            ((1, 9), (2, 4, 4), (3, 3, 3), "broadcast"),
+            ((2, 1, 9), (4, 4), (3, 3), "boxes"),
+        ],
+    )
+    def test_rejects_bad_shapes(
+        self,
+        box_shape: tuple[int, ...],
+        ext_shape: tuple[int, ...],
+        k_shape: tuple[int, ...],
+        match: str,
+    ) -> None:
+        with pytest.raises(ValueError, match=match):
+            project_box3d_to_image(
+                torch.zeros(box_shape),
+                FMT,
+                torch.zeros(ext_shape),
+                torch.zeros(k_shape),
+                IMAGE_SIZE,
+            )
+
+    def test_gradients(self, simple_K: torch.Tensor) -> None:
+        # One box inside the image, one crossing its right border and the
+        # camera plane, so that its extent comes from clipped vertices. Both
+        # away from points where the output is not differentiable.
+        boxes = torch.tensor(
+            [
+                [0.3, -0.2, 10.0, 2.0, 1.5, 1.0, 0.4, 0.2, -0.3],
+                [2.0, 0.5, 0.4, 2.0, 1.5, 3.0, 0.3, -0.2, 0.1],
+            ],
+            dtype=torch.float64,
+            requires_grad=True,
+        )
+        ext = torch.eye(4, dtype=torch.float64)
+        K = simple_K.double()
+
+        def fn(b: torch.Tensor) -> torch.Tensor:
+            return project_box3d_to_image(b, FMT, ext, K, IMAGE_SIZE, near=0.1)[0]
+
+        boxes_2d, valid = project_box3d_to_image(
+            boxes, FMT, ext, K, IMAGE_SIZE, near=0.1
+        )
+        assert valid.all()
+        # The second box reaches the right border, and part of it is clipped.
+        assert boxes_2d[1, 2] == IMAGE_SIZE[1]
+        assert torch.autograd.gradcheck(fn, (boxes,))
+
+    @pytest.mark.parametrize("batched", [False, True])
+    def test_torch_compile(
+        self, batched: bool, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        boxes, ext = _random_scene(1, 16, identity_ext.device)
+        if batched:
+            ext = torch.stack([ext, identity_ext])
+        compiled = torch.compile(project_box3d_to_image, fullgraph=True)
+        expected = project_box3d_to_image(boxes, FMT, ext, simple_K, IMAGE_SIZE)
+        got = compiled(boxes, FMT, ext, simple_K, IMAGE_SIZE)
+        for g, e in zip(got, expected, strict=True):
+            torch.testing.assert_close(g, e, atol=1e-3, rtol=1e-5)
+
+    def test_empty_boxes(
+        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        boxes = torch.zeros(0, 9)
+        boxes_2d, valid = project_box3d_to_image(
+            boxes, FMT, identity_ext, simple_K, IMAGE_SIZE
+        )
+        assert boxes_2d.shape == (0, 4)
+        assert valid.shape == (0,)
+
+    def test_rejects_nonpositive_near(
+        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        with pytest.raises(ValueError, match="near must be positive"):
+            project_box3d_to_image(
+                torch.zeros(1, 9), FMT, identity_ext, simple_K, IMAGE_SIZE, near=0.0
+            )
+
+    def test_rejects_bad_image_size(
+        self, identity_ext: torch.Tensor, simple_K: torch.Tensor
+    ) -> None:
+        with pytest.raises(ValueError, match="image_size"):
+            project_box3d_to_image(
+                torch.zeros(1, 9), FMT, identity_ext, simple_K, (0, 640)
+            )

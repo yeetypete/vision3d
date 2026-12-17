@@ -17,13 +17,12 @@ from torchvision.transforms.v2 import has_any
 
 from vision3d.ops import (
     box3d_convert,
-    box3d_corners,
     box3d_overlap,
     extract_box3d_params,
     points_in_boxes_3d,
     points_in_boxes_3d_indices,
-    project_to_image,
 )
+from vision3d.ops._project_box3d import _project_visible_faces
 from vision3d.tensors import (
     BoundingBox3DFormat,
     BoundingBoxes3D,
@@ -83,7 +82,7 @@ def _convex_hull_2d(
 ) -> list[tuple[float, float]]:
     """Compute 2-D convex hull (Andrew's monotone chain).
 
-    Pure-Python implementation for small point sets (≤ 8 points).
+    Pure-Python implementation for small point sets.
 
     Args:
         points: List of ``(x, y)`` pairs.
@@ -139,68 +138,29 @@ def _fill_convex_polygon(
     return torch.from_numpy(mask_np.copy()).bool().to(device)
 
 
-_HullMaskResult = tuple[Tensor, tuple[int, int, int, int], float]
+_HullMaskResult = tuple[Tensor, tuple[int, int, int, int]]
 
 
-def _project_boxes_to_camera(
-    boxes: Tensor,
-    fmt: BoundingBox3DFormat,
-    extrinsic: Tensor,
-    intrinsic: Tensor,
-) -> tuple[Tensor, Tensor]:
-    """Project all box corners into a single camera at once.
-
-    Args:
-        boxes: ``[M, K]`` 3-D bounding boxes.
-        fmt: Box format.
-        extrinsic: ``[4, 4]`` lidar-to-camera.
-        intrinsic: ``[3, 3]`` camera K.
-
-    Returns:
-        Tuple of ``(uv, depth)`` where ``uv`` is ``[M, 8, 2]`` pixel
-        coordinates and ``depth`` is ``[M, 8]``.
-    """
-    corners = box3d_corners(boxes, fmt)  # [M, 8, 3]
-    m = corners.shape[0]
-    flat = corners.reshape(m * 8, 3)
-    uv_flat, depth_flat = project_to_image(flat, extrinsic, intrinsic)
-    return uv_flat.reshape(m, 8, 2), depth_flat.reshape(m, 8)
-
-
-def _hull_mask_from_projected(
-    uv: Tensor,
-    depth: Tensor,
+def _hull_mask(
+    points: list[tuple[float, float]],
     img_h: int,
     img_w: int,
+    device: torch.device,
 ) -> _HullMaskResult | None:
-    """Compute a convex-hull mask from pre-projected corners.
+    """Compute the mask of the convex hull of pixel coordinates.
 
-    Converts to plain Python immediately and does all geometry in floats
-    to avoid torch dispatch overhead on tiny (8-element) tensors.
+    Takes plain Python floats to avoid torch dispatch overhead on tiny tensors.
 
     Args:
-        uv: ``[8, 2]`` pixel coordinates for one box.
-        depth: ``[8]`` depth values for one box.
+        points: Pixel coordinates ``(u, v)`` inside the image.
         img_h: Image height.
         img_w: Image width.
+        device: Device for the mask.
 
     Returns:
-        ``(mask, bbox, depth)`` or ``None`` if the object is not visible.
+        ``(mask, bbox)`` or ``None`` if the hull has no area.
     """
-    uv_list: list[list[float]] = uv.tolist()
-    depth_list: list[float] = depth.tolist()
-
-    visible: list[tuple[float, float]] = []
-    depth_sum = 0.0
-    for i in range(len(depth_list)):
-        if depth_list[i] > 0:
-            visible.append((uv_list[i][0], uv_list[i][1]))
-            depth_sum += depth_list[i]
-
-    if len(visible) < 3:
-        return None
-
-    hull = _convex_hull_2d(visible)
+    hull = _convex_hull_2d(points)
     if len(hull) < 3:
         return None
 
@@ -219,10 +179,8 @@ def _hull_mask_from_projected(
 
     # Shift hull to crop-local coordinates and fill
     local_hull = [(x - x_min, y - y_min) for x, y in hull]
-    mask = _fill_convex_polygon(local_hull, crop_h, crop_w, uv.device)
-
-    mean_depth = depth_sum / len(visible)
-    return mask, (x_min, y_min, x_max, y_max), mean_depth
+    mask = _fill_convex_polygon(local_hull, crop_h, crop_w, device)
+    return mask, (x_min, y_min, x_max, y_max)
 
 
 def _apply_offset(
@@ -287,32 +245,42 @@ def _scale_object(entry: ObjectEntry, factors: Tensor, height_axis: int) -> Obje
 def _batch_hull_masks(
     boxes: Tensor,
     fmt: BoundingBox3DFormat,
-    extrinsic: Tensor,
-    intrinsic: Tensor,
+    extrinsics: Tensor,
+    intrinsics: Tensor,
     img_h: int,
     img_w: int,
-) -> list[_HullMaskResult | None]:
-    """Compute hull masks for multiple boxes in one camera (batched projection).
+) -> list[list[_HullMaskResult | None]]:
+    """Compute the masks of the visible part of each box in each camera.
 
     Args:
         boxes: ``[M, K]`` boxes.
         fmt: Box format.
-        extrinsic: ``[4, 4]``.
-        intrinsic: ``[3, 3]``.
+        extrinsics: ``[N, 4, 4]``.
+        intrinsics: ``[N, 3, 3]``.
         img_h: Image height.
         img_w: Image width.
 
     Returns:
-        List of length ``M``, each element a ``(mask, bbox, depth)`` tuple
-        or ``None``.
+        For each of the ``N`` cameras, a list of length ``M``, each element a
+        ``(mask, bbox)`` tuple or ``None`` if the box is not visible.
     """
-    if boxes.shape[0] == 0:
-        return []
-    uv_all, depth_all = _project_boxes_to_camera(boxes, fmt, extrinsic, intrinsic)
-    return [
-        _hull_mask_from_projected(uv_all[i], depth_all[i], img_h, img_w)
-        for i in range(boxes.shape[0])
-    ]
+    uv, empty = _project_visible_faces(
+        boxes, fmt, extrinsics, intrinsics, (img_h, img_w)
+    )  # [N, M, 6, V, 2], [N, M, 6]
+    # The hulls are computed in Python: copy once, not once per box.
+    uv, in_view = uv.cpu(), ~empty.cpu()
+    visible = in_view.any(dim=-1).tolist()
+    results: list[list[_HullMaskResult | None]] = []
+    for cam_idx in range(uv.shape[0]):
+        cam_results: list[_HullMaskResult | None] = [None] * boxes.shape[0]
+        for i, box_visible in enumerate(visible[cam_idx]):
+            if box_visible:
+                # A set, as neighboring faces share vertices.
+                vertices = uv[cam_idx, i][in_view[cam_idx, i]].flatten(0, 1).tolist()
+                points = list({(u, v) for u, v in vertices})
+                cam_results[i] = _hull_mask(points, img_h, img_w, boxes.device)
+        results.append(cam_results)
+    return results
 
 
 _AxisRange = tuple[float, float]
@@ -770,17 +738,16 @@ class CopyPaste3D(Transform):
         result: dict[int, list[CameraCrop | None]] = {
             j: [None] * n_cams for j in valid_indices
         }
+        hull_results = _batch_hull_masks(
+            valid_boxes, fmt, extrinsics, intrinsics, img_h, img_w
+        )
         for cam_idx in range(n_cams):
-            uv_all, depth_all = _project_boxes_to_camera(
-                valid_boxes, fmt, extrinsics[cam_idx], intrinsics[cam_idx]
-            )
-            for vi, j in enumerate(valid_indices):
-                hull_result = _hull_mask_from_projected(
-                    uv_all[vi], depth_all[vi], img_h, img_w
-                )
+            for j, hull_result in zip(
+                valid_indices, hull_results[cam_idx], strict=True
+            ):
                 if hull_result is None:
                     continue
-                mask, (x_min, y_min, x_max, y_max), _depth = hull_result
+                mask, (x_min, y_min, x_max, y_max) = hull_result
                 crop = images[cam_idx, :, y_min : y_max + 1, x_min : x_max + 1]
                 result[j][cam_idx] = CameraCrop(
                     crop=crop.detach().to("cpu", copy=True),
@@ -1106,31 +1073,29 @@ class CopyPaste3D(Transform):
             )
             e_centers_hom = torch.cat([e_centers, e_ones], dim=-1)
 
+        # Masks of existing scene boxes (for occlusion) and of pasted objects
+        all_existing_masks = _batch_hull_masks(
+            existing_boxes, fmt, extrinsics, intrinsics, img_h, img_w
+        )
+        all_pasted_masks = _batch_hull_masks(
+            pasted_box_stack, fmt, extrinsics, intrinsics, img_h, img_w
+        )
+
         any_pasted = False
         cloned = False
 
         for cam_idx in range(n_cams):
             ext = extrinsics[cam_idx]  # [4, 4]
-            K = intrinsics[cam_idx]  # [3, 3]
 
             # Depths of pasted objects in this camera
             paste_depths = (ext @ pasted_centers_hom.T).T[:, 2]  # [P]
             order = paste_depths.argsort(descending=True)
 
-            # Batched hull masks for existing scene boxes (for occlusion)
-            existing_masks: list[_HullMaskResult | None] = []
+            existing_masks = all_existing_masks[cam_idx]
+            pasted_masks = all_pasted_masks[cam_idx]
             existing_depths: list[float] = []
             if has_existing:
-                existing_depths_t = (ext @ e_centers_hom.T).T[:, 2]
-                existing_depths = existing_depths_t.tolist()
-                existing_masks = _batch_hull_masks(
-                    existing_boxes, fmt, ext, K, img_h, img_w
-                )
-
-            # Batched hull masks for pasted objects (target projection)
-            pasted_masks = _batch_hull_masks(
-                pasted_box_stack, fmt, ext, K, img_h, img_w
-            )
+                existing_depths = (ext @ e_centers_hom.T).T[:, 2].tolist()
 
             for idx in order:
                 idx_int = int(idx.item())
@@ -1147,7 +1112,7 @@ class CopyPaste3D(Transform):
                 if result is None:
                     continue
 
-                target_mask, (tx_min, ty_min, tx_max, ty_max), _target_depth = result
+                target_mask, (tx_min, ty_min, tx_max, ty_max) = result
                 target_h = ty_max - ty_min + 1
                 target_w = tx_max - tx_min + 1
 
@@ -1181,15 +1146,12 @@ class CopyPaste3D(Transform):
                 # Depth-aware occlusion: subtract closer existing boxes
                 paste_depth = float(paste_depths[idx_int].item())
                 for e_idx in range(len(existing_masks)):
-                    if (
-                        existing_depths[e_idx] <= 0
-                        or existing_depths[e_idx] >= paste_depth
-                    ):
+                    if existing_depths[e_idx] >= paste_depth:
                         continue
                     e_result = existing_masks[e_idx]
                     if e_result is None:
                         continue
-                    _e_mask, (ex_min, ey_min, ex_max, ey_max), _e_depth = e_result
+                    _e_mask, (ex_min, ey_min, ex_max, ey_max) = e_result
 
                     # Compute overlap region
                     ox_min = max(tx_min, ex_min)

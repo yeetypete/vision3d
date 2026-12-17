@@ -15,6 +15,7 @@ from vision3d.ops import (
     box3d_overlap,
     extract_box3d_params,
     points_in_boxes_3d,
+    project_box3d_to_image,
 )
 from vision3d.tensors import (
     BoundingBox3DFormat,
@@ -25,7 +26,7 @@ from vision3d.tensors import (
     PointCloud3D,
 )
 from vision3d.transforms import CopyPaste3D
-from vision3d.transforms._copy_paste_3d import _hull_mask_from_projected
+from vision3d.transforms._copy_paste_3d import _batch_hull_masks, _hull_mask
 
 CAR = 0
 PED = 1
@@ -538,10 +539,10 @@ class TestCameraExtract:
         img_h, img_w = 10, 12
         (u0, u1), (v0, v1) = u_range, v_range
         # Box corners projected to an axis-aligned rectangle in the image.
-        uv = torch.tensor([[u0, v0], [u1, v0], [u1, v1], [u0, v1]] * 2)
-        result = _hull_mask_from_projected(uv, torch.ones(8), img_h, img_w)
+        corners = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+        result = _hull_mask(corners, img_h, img_w, torch.device("cpu"))
         assert result is not None
-        mask, (x_min, y_min, _, _), _ = result
+        mask, (x_min, y_min, _, _) = result
         actual = torch.zeros(img_h, img_w, dtype=torch.bool)
         actual[y_min : y_min + mask.shape[0], x_min : x_min + mask.shape[1]] = mask
 
@@ -572,6 +573,50 @@ class TestCameraExtract:
         assert crop_data.crop.shape[0] == 3
         assert crop_data.crop.shape[1] == crop_data.mask.shape[0]
         assert crop_data.crop.shape[2] == crop_data.mask.shape[1]
+
+    def test_crop_of_box_across_camera_plane(self) -> None:
+        # Part of the box is behind the camera, where its corners have no
+        # pixel coordinates.
+        box = [2.0, 0.5, 0.4, 2.0, 1.5, 3.0, 0.3]
+        inputs, targets = _make_camera_batch(batch_size=1, num_boxes=1)
+        boxes = BoundingBoxes3D([box], format=BoundingBox3DFormat.XYZLWHY)
+        targets[0]["boxes"] = boxes
+        cp = CopyPaste3D(target_counts={CAR: 1})
+        cp(inputs, targets)
+        crops = cp._database[CAR][0].camera_crops
+        assert crops is not None
+        assert crops[0] is not None
+
+        boxes_2d, valid = project_box3d_to_image(
+            boxes,
+            boxes.format,
+            inputs[0]["extrinsics"][0],
+            inputs[0]["intrinsics"][0],
+            (480, 640),
+        )
+        assert valid.all()
+        x1, y1, x2, y2 = boxes_2d[0].tolist()
+        assert (x2, y2) == (640, 480)
+        # The crop starts at the first pixel that the box touches and ends at
+        # the last pixel of the image.
+        assert crops[0].bbox == (math.floor(x1), math.floor(y1), 639, 479)
+
+    @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+    def test_half_precision_masks_match_single(self, dtype: torch.dtype) -> None:
+        fmt = BoundingBox3DFormat.XYZLWHY
+        boxes = torch.tensor([[2.3, 1.1, 9.7, 1.9, 1.5, 4.1, 0.3]], dtype=dtype)
+        extrinsics = torch.eye(4, dtype=dtype)[None]
+        intrinsics = torch.tensor(
+            [[[500, 0, 320], [0, 500, 240], [0, 0, 1]]], dtype=dtype
+        )
+        ((actual,),) = _batch_hull_masks(boxes, fmt, extrinsics, intrinsics, 480, 640)
+        ((expected,),) = _batch_hull_masks(
+            boxes.float(), fmt, extrinsics.float(), intrinsics.float(), 480, 640
+        )
+        assert actual is not None
+        assert expected is not None
+        assert actual[1] == expected[1]
+        assert torch.equal(actual[0], expected[0])
 
     def test_no_camera_crops_without_images(self) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)
@@ -631,6 +676,27 @@ class TestCameraPaste:
             assert is_paste.any(), "Pasted crop pixels should appear"
             assert is_scene.any(), "Original pixels should remain"
             assert (is_paste | is_scene).all()
+
+    def test_object_centered_behind_camera_occludes(self) -> None:
+        # The scene object reaches from behind the camera to z = 2 and fills the
+        # left half of the image. The pasted object at z = 10 is centered.
+        def make_batch(box: list[float], label: int, fill: float) -> _Batch:
+            inputs, targets = _make_camera_batch(
+                batch_size=1, num_boxes=1, labels=[label], image_fill=fill
+            )
+            fmt = BoundingBox3DFormat.XYZLWHY
+            targets[0]["boxes"] = BoundingBoxes3D([box], format=fmt)
+            return inputs, targets
+
+        cp = CopyPaste3D(target_counts={CAR: 1})
+        cp(*make_batch([0.0, 0.0, 10.0, 1.0, 1.0, 1.0, 0.0], CAR, _PASTE_FILL))
+        outputs, targets = cp(
+            *make_batch([-2.0, 0.0, -0.5, 4.0, 6.0, 5.0, 0.0], PED, _SCENE_FILL)
+        )
+        assert targets[0]["labels"].tolist() == [PED, CAR]
+        is_paste = outputs[0]["images"][0, 0] > _PASTE_FILL - _FILL_TOL
+        assert is_paste[:, 321:].any()
+        assert not is_paste[:, :320].any()
 
     def test_does_not_mutate_input_images(self) -> None:
         cp = CopyPaste3D(target_counts={CAR: 10}, min_points=1)

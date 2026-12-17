@@ -9,6 +9,26 @@ from torchvision import tv_tensors
 from torchvision.tv_tensors import TVTensor
 
 
+def _check_image_size(image_size: tuple[int, int]) -> None:
+    """Check that an image size is ``(height, width)`` in pixels.
+
+    Args:
+        image_size: Image size to check.
+
+    Raises:
+        ValueError: If ``image_size`` is not a tuple of two positive ints.
+    """
+    if (
+        not isinstance(image_size, tuple)
+        or len(image_size) != 2
+        or not all(isinstance(d, int) and d > 0 for d in image_size)
+    ):
+        raise ValueError(
+            f"image_size must be a tuple of two positive ints (h, w), "
+            f"got {image_size!r}"
+        )
+
+
 class CameraImages(tv_tensors.Image):
     """:class:`~torchvision.tv_tensors.Image` subclass for multi-camera images with shape ``[N, C, H, W]``.
 
@@ -163,15 +183,7 @@ class CameraIntrinsics(TVTensor):
         *,
         image_size: tuple[int, int],
     ) -> Self:
-        if (
-            not isinstance(image_size, tuple)
-            or len(image_size) != 2
-            or not all(isinstance(d, int) and d > 0 for d in image_size)
-        ):
-            raise ValueError(
-                f"image_size must be a tuple of two positive ints (h, w), "
-                f"got {image_size!r}"
-            )
+        _check_image_size(image_size)
         intrinsics = tensor.as_subclass(cls)
         intrinsics.image_size = image_size
         return intrinsics
