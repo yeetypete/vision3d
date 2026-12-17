@@ -6,6 +6,7 @@ from ._geometry import RandomFlip3D, RandomRotate3D, RandomScale3D, RandomTransl
 from ._grid import ResampleGrid
 from ._meta import ConvertBoundingBox3DFormat
 from ._object_min_points_filter import ObjectMinPointsFilter
+from ._order import check_transform_order
 from ._point_cloud import (
     ClosePointFilter,
     ObjectPointsSample,
@@ -35,4 +36,5 @@ __all__ = [
     "RangeFilter3D",
     "ResampleGrid",
     "Transform",
+    "check_transform_order",
 ]

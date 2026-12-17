@@ -10,6 +10,7 @@ from sphinx.environment import BuildEnvironment
 from sphinx.util.typing import ExtensionMetadata
 
 import vision3d
+from vision3d.transforms import v2
 from vision3d.transforms.v2 import _REFUSED
 
 sys.path.insert(0, str(Path(__file__).parent / "_ext"))
@@ -144,6 +145,8 @@ def _skip_forwarded_v2_transforms(
         isinstance(obj, type)
         and obj.__module__ == "vision3d.transforms.v2"
         and obj.__name__ not in _REFUSED
+        # Forwarded transforms are not stored in the module, unlike Compose.
+        and vars(v2).get(obj.__name__) is not obj
     ):
         return True
     return None
