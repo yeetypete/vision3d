@@ -113,13 +113,9 @@ class ObjectMinPointsFilter(Transform):
         self, boxes: BoundingBoxes3D, points: list[PointCloud3D]
     ) -> Tensor:
         raw = boxes.as_subclass(Tensor)
-        xyz = (
-            torch.cat([p.as_subclass(Tensor)[:, :3] for p in points])
-            if points
-            else None
-        )
         # No point cloud, or only empty ones: no lidar evidence to filter on.
-        if xyz is None or xyz.shape[0] == 0 or self.min_points == 0:
+        if self.min_points == 0 or all(p.shape[0] == 0 for p in points):
             return torch.ones(raw.shape[0], dtype=torch.bool, device=raw.device)
+        xyz = torch.cat([p.as_subclass(Tensor)[:, :3] for p in points])
         counts = points_in_boxes_3d(xyz, raw, boxes.format).sum(dim=0)
         return counts >= self.min_points
