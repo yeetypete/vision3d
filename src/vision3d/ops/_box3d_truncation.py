@@ -18,45 +18,27 @@ def box3d_truncation(
 ) -> Tensor:
     """Fraction of the volume of 3D bounding boxes outside a camera's view.
 
-    The field of view is the pyramid from the camera center through the image
-    borders, as in :func:`project_box3d_to_image`. The part of a box behind
-    the camera is outside it. Unlike the projected image area, the volume does
-    not depend on a near clipping plane, and it stays meaningful for boxes
-    next to the camera, whose nearest parts would dominate a projection.
-
     The truncation is geometric: it ignores occlusion, and it is not the share
-    of the image a box covers. A box beside the camera can fill most of the
-    image and still have most of its volume outside the field of view.
+    of the image that a box covers. A box beside the camera can fill most of
+    the image and still have most of its volume outside the field of view.
 
-    The camera is a pinhole without lens distortion, as in
-    :func:`project_to_image`. The op computes in at least double precision,
-    as the volume of a small box far from the camera is a small difference of
-    large terms.
+    The cameras are pinhole cameras without lens distortion. Rectify distorted
+    images first.
 
     Args:
         boxes: 3D bounding boxes in the source frame ``[N, K]``.
         format: Format of the bounding boxes.
-        extrinsics: Source-to-camera transformations ``[..., 4, 4]``, such
-            as the ``[C, 4, 4]`` :class:`~vision3d.tensors.CameraExtrinsics`
-            of ``C`` cameras.
+        extrinsics: Source-to-camera transformations ``[..., 4, 4]``.
         intrinsics: Camera intrinsic matrices ``[..., 3, 3]``. Their batch
-            dimensions broadcast with those of ``extrinsics``. As in
-            :func:`project_to_image`, the last row is not used.
+            dimensions broadcast with those of ``extrinsics``.
         image_size: Image height and width in pixels as ``(height, width)``,
             shared by all cameras.
 
     Returns:
         Truncation ``[..., N]`` in ``[0, 1]`` of each box in each camera: 0
-        for a box fully inside the field of view, and 1 for a box fully
-        outside. A box with sizes that are zero, or negligible against its
-        largest size, falls back to a lower dimension: a flat box (one such
-        size) gives the fraction of its surface area outside, a line segment
-        (two) the fraction of its length, and a point (three) 0 when it is in
-        the field of view and 1 otherwise. A point at the camera center is
-        outside. The dtype is that of floating point ``boxes``; integer boxes give
-        the promoted floating point dtype of the inputs. The leading
-        dimensions ``...`` are the broadcast batch dimensions of the
-        cameras, none for a single camera.
+        for a box fully inside the field of view and 1 for a box fully
+        outside. Boxes without volume use their surface area instead, line
+        segments their length, and points are either 0 or 1.
 
     Raises:
         ValueError: If ``image_size`` is not a tuple of two positive ints, or
