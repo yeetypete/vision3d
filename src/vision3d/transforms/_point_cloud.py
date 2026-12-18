@@ -90,6 +90,9 @@ class PointSample(Transform):
 
     def __init__(self, n: int) -> None:
         super().__init__()
+        if n < 0:
+            msg = f"n must be non-negative, got {n}."
+            raise ValueError(msg)
         self.n = n
 
     @override
@@ -117,6 +120,9 @@ class PointJitter(_RandomApplyTransform):
 
     def __init__(self, sigma: float = 0.01, p: float = 0.5) -> None:
         super().__init__(p=p)
+        if sigma < 0:
+            msg = f"sigma must be non-negative, got {sigma}."
+            raise ValueError(msg)
         self.sigma = sigma
 
     @override

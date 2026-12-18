@@ -118,6 +118,9 @@ class RandomTranslate3D(_RandomApplyTransform):
                 float(translation_range),
                 float(translation_range),
             )
+        if any(t < 0 for t in translation_range):
+            msg = f"translation_range must be non-negative, got {translation_range}."
+            raise ValueError(msg)
         self.translation_range = translation_range
 
     @override
@@ -176,8 +179,15 @@ class RandomRotate3D(_RandomApplyTransform):
         p: float = 0.5,
     ) -> None:
         super().__init__(p=p)
+        if angle_range < 0:
+            msg = f"angle_range must be non-negative, got {angle_range}."
+            raise ValueError(msg)
+        axis_tensor = torch.tensor(axis, dtype=torch.float32)
+        if not axis_tensor.any():
+            msg = "axis must be non-zero."
+            raise ValueError(msg)
         self.angle_range = angle_range
-        self.axis = torch.tensor(axis, dtype=torch.float32)
+        self.axis = axis_tensor
 
     @override
     def make_params(self, flat_inputs: list[Any]) -> dict[str, Any]:
@@ -231,6 +241,9 @@ class RandomScale3D(_RandomApplyTransform):
         super().__init__(p=p)
         if scale_range[0] <= 0 or scale_range[1] <= 0:
             msg = "scale_range values must be positive."
+            raise ValueError(msg)
+        if scale_range[0] > scale_range[1]:
+            msg = f"scale_range must satisfy min <= max, got {scale_range}."
             raise ValueError(msg)
         self.scale_range = scale_range
 
