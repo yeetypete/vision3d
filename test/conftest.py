@@ -109,3 +109,28 @@ def restore_tensor_return_type() -> Generator[None]:
     """
     yield
     tv_tensors.set_return_type("Tensor")
+
+
+@pytest.fixture
+def identity_ext() -> torch.Tensor:
+    """Extrinsics of a camera at the origin of the source frame.
+
+    Returns:
+        The identity ``[4, 4]``.
+    """
+    return torch.eye(4)
+
+
+@pytest.fixture
+def simple_K() -> torch.Tensor:
+    """Intrinsics of a centered camera with an image size of ``(480, 640)``.
+
+    Returns:
+        The camera matrix ``[3, 3]``.
+    """
+    K = torch.eye(3)
+    K[0, 0] = 500.0  # fx
+    K[1, 1] = 500.0  # fy
+    K[0, 2] = 320.0  # cx
+    K[1, 2] = 240.0  # cy
+    return K

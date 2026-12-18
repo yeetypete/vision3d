@@ -1,24 +1,8 @@
 """Tests for project_to_image op."""
 
-import pytest
 import torch
 
 from vision3d.ops import points_in_image, project_to_image
-
-
-@pytest.fixture
-def identity_ext() -> torch.Tensor:
-    return torch.eye(4)
-
-
-@pytest.fixture
-def simple_K() -> torch.Tensor:
-    K = torch.eye(3)
-    K[0, 0] = 500.0  # fx
-    K[1, 1] = 500.0  # fy
-    K[0, 2] = 320.0  # cx
-    K[1, 2] = 240.0  # cy
-    return K
 
 
 class TestProjection:
