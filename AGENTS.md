@@ -34,9 +34,39 @@ model names, because that can be considered a form of advertising.
   so they work across datasets.
 - All transforms must support the full 9-DoF bounding box parameterization (xyz
   center + xyz size + roll/pitch/yaw), not just the 7-DoF (yaw-only) subset.
+- Use upstream APIs from PyTorch, torchvision, and other dependencies instead of
+  reimplementing them. Use their established terminology for names,
+  docstrings, and comments.
+- Prefer quaternions over Euler angles for internal rotation math, such as
+  composing rotations, to avoid gimbal lock and angle wrapping. Reuse the
+  helpers in `ops/_rotation.py`.
+- New C++/CUDA custom ops have a fake kernel registered with
+  `torch.library.register_fake` in `ops/_meta_registrations.py` so they work
+  with `torch.compile`.
+- Private modules use a leading underscore (e.g. `_box3d_iou.py`). Public APIs
+  are re-exported from each submodule's `__init__.py` without the underscore.
+
+### Python style
+
+- Use idiomatic Python 3.12+, such as `X | None` and built-in generics.
+- Prefer strong typing. Use precise types such as `Literal`, enums,
+  dataclasses, or `TypedDict` instead of `Any`, bare strings, or loosely typed
+  dicts.
+- Public APIs accept abstract types such as `Sequence` and `Mapping` from
+  `collections.abc` instead of `list` and `dict`, and prefer `tuple` for
+  fixed-size or immutable values.
+
+### Documentation and comments
+
 - Write Google-style docstrings, parsed by Sphinx via the
   [Napoleon](https://www.sphinx-doc.org/en/master/usage/extensions/napoleon.html)
   extension and enforced by ruff's `D`/`DOC` rules. Document constructor args in
   the class docstring rather than `__init__` (`D107` is ignored).
-- Private modules use a leading underscore (e.g. `_box3d_iou.py`). Public APIs
-  are re-exported from each submodule's `__init__.py` without the underscore.
+- Tensor arguments and return values state their shape, dtype, and units or
+  coordinate frame where relevant.
+- Docstrings describe how to use the API, not internal implementation details,
+  unless those details are relevant to how the API is used.
+- Comments describe the current state rather than past changes.
+- Documentation and comments use American English and follow the
+  [Google developer documentation style guide](https://developers.google.com/style),
+  including sentence-case headings.
