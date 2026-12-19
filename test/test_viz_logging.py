@@ -135,12 +135,14 @@ class TestScoreFiltering:
             score_threshold=0.5,
             log_heading=False,
         )
-        # Nothing should be drawn; the entity is cleared instead.
+        # Nothing should be drawn. The entity and its children are cleared instead.
         assert spy.boxes_kwargs is None
-        assert len(spy.logged) == 1
-        entity, archetype = spy.logged[0]
-        assert entity == "world/pred/boxes"
-        assert isinstance(archetype, logging_mod.rr.Clear)
+        assert [e for e, _ in spy.logged] == [
+            "world/pred/boxes",
+            "world/pred/boxes/heading",
+        ]
+        for _, archetype in spy.logged:
+            assert isinstance(archetype, logging_mod.rr.Clear)
 
 
 class TestValidation:
@@ -252,15 +254,15 @@ class TestPointCloud:
 
 
 class _VoxelSpy:
-    """Capture ``rr.VoxelGridMap`` calls together with their entity paths."""
+    """Capture ``rr.VoxelGridMap.from_fields`` calls with their entity paths."""
 
     def __init__(self) -> None:
         self.calls: dict[str, dict[str, Any]] = {}
         self.cleared: list[str] = []
         self._pending: dict[str, Any] | None = None
 
-    def voxel_grid_map(self, voxel_indices: object, **kwargs: Any) -> str:
-        self._pending = {"voxel_indices": voxel_indices, **kwargs}
+    def from_fields(self, **kwargs: Any) -> str:
+        self._pending = kwargs
         return "voxel_grid_map"
 
     def log(self, entity: str, archetype: object, **_: object) -> None:
@@ -280,7 +282,7 @@ def voxel_spy(monkeypatch: pytest.MonkeyPatch) -> _VoxelSpy:
     """
     s = _VoxelSpy()
     monkeypatch.setattr(logging_mod.rr, "log", s.log)
-    monkeypatch.setattr(logging_mod.rr, "VoxelGridMap", s.voxel_grid_map)
+    monkeypatch.setattr(logging_mod.rr, "VoxelGridMap", s)
     return s
 
 
@@ -372,8 +374,10 @@ class TestLogGridMask:
         assert set(voxel_spy.calls) == {"world/map/road", "world/map/walkway"}
         assert voxel_spy.calls["world/map/road"]["colors"].tolist() == [[1, 2, 3]]
         assert voxel_spy.calls["world/map/walkway"]["colors"].tolist() == [[4, 5, 6]]
-        # Clearing the whole entity also clears earlier voxels of empty channels.
-        assert voxel_spy.cleared == ["world/map"]
+        # Earlier voxels of empty channels are cleared.
+        assert voxel_spy.cleared == ["world/map/empty"]
+        # Unset components of the other channels are cleared too.
+        assert all(call["clear_unset"] for call in voxel_spy.calls.values())
 
     def test_integer_cells_are_colored_by_value(self, voxel_spy: _VoxelSpy) -> None:
         data = torch.tensor([[[0, 1], [2, 0]]])
@@ -419,7 +423,7 @@ class TestLogGridMask:
         log_grid_mask("world/map", grid)
         logged = [type(a) for _, a in spy.logged]
         rr = logging_mod.rr
-        assert logged == [rr.Clear, rr.VoxelGridMap, rr.VoxelGridMap]
+        assert logged == [rr.VoxelGridMap, rr.VoxelGridMap]
 
     def test_log_sample_logs_map_target(self, voxel_spy: _VoxelSpy) -> None:
         grid = GridMask3D(torch.ones(1, 2, 2, dtype=torch.bool), affine=torch.eye(4))

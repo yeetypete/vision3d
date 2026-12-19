@@ -160,7 +160,8 @@ def log_boxes_3d(
     n = raw.shape[0]
 
     if n == 0:
-        rr.log(entity, rr.Clear(recursive=True))
+        rr.log(entity, rr.Clear())
+        rr.log(f"{entity}/heading", rr.Clear())
         return
 
     # Resolve class names here. An empty labels batch from clear_unset=True
@@ -213,7 +214,7 @@ def log_boxes_3d(
             ),
         )
     else:
-        rr.log(f"{entity}/heading", rr.Clear(recursive=False))
+        rr.log(f"{entity}/heading", rr.Clear())
 
 
 def log_cameras(
@@ -360,8 +361,6 @@ def log_grid_mask(
         palette = torch.tensor(colors, dtype=torch.uint8, device="cpu").reshape(-1, 3)
 
     pose = _grid_pose(grid.affine, planar=planar)
-    # Clear what earlier frames logged, such as removed channels or colors.
-    rr.log(entity, rr.Clear(recursive=True))
     for c, name in enumerate(channel_names):
         path = entity if num_channels == 1 else f"{entity}/{name}"
         channel = data[c]
@@ -372,6 +371,8 @@ def log_grid_mask(
         )
         indices = keep.nonzero()
         if len(indices) == 0:
+            # Clear the voxels earlier frames logged for this channel.
+            rr.log(path, rr.Clear())
             continue
         values = channel[keep]
         d, h, w = indices.unbind(1)
@@ -397,8 +398,10 @@ def log_grid_mask(
 
         rr.log(
             path,
-            rr.VoxelGridMap(
-                voxel_indices,
+            rr.VoxelGridMap.from_fields(
+                # Rerun otherwise keeps stale components, such as earlier colors.
+                clear_unset=True,
+                voxel_indices=voxel_indices,
                 voxel_size=pose.voxel_size,
                 values=voxel_values,
                 colors=voxel_colors,
