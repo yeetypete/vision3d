@@ -241,14 +241,25 @@ def _kernel_params(predicate: Callable[[Callable[..., Any]], bool] = lambda _: T
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("functional", "cls", "make"), _kernel_params())
-def test_kernel_conventions(
-    functional: Callable[..., Any], cls: type, make: Callable[[], Any]
+def _expect_refusal(call: Callable[[], Any], refusal: type[Exception]) -> None:
+    try:
+        call()
+    except refusal:
+        return
+    msg = f"expected {refusal.__name__}"
+    raise AssertionError(msg)
+
+
+def check_kernel_conventions(
+    functional: Callable[..., Any], inpt: Any, case: FunctionalCase
 ) -> None:
-    case, inpt = CASES[functional], make()
+    """Check the output's type, device, dtype and metadata, and the input.
+
+    Raises:
+        AssertionError: If the kernel for ``type(inpt)`` breaks a convention.
+    """  # noqa: DOC502
     if (refusal := case.refuses(inpt)) is not None:
-        with pytest.raises(refusal):
-            functional(inpt, **case.kwargs())
+        _expect_refusal(lambda: functional(inpt, **case.kwargs()), refusal)
         return
     version, before = inpt._version, inpt.as_subclass(Tensor).clone()
     affine = inpt.affine.clone() if isinstance(inpt, GridMask3D) else None
@@ -270,18 +281,20 @@ def test_kernel_conventions(
         assert out.affine.device == affine.device
 
 
-@pytest.mark.only_device("cuda")
-@pytest.mark.parametrize(
-    ("functional", "cls", "make"), _kernel_params(lambda f: not CASES[f].random)
-)
-def test_kernel_cuda_matches_cpu(
-    functional: Callable[..., Any], cls: type, make: Callable[[], Any]
+def check_kernel_cuda_matches_cpu(
+    functional: Callable[..., Any], make: Callable[[], Any], case: FunctionalCase
 ) -> None:
-    case = CASES[functional]
+    """Check that a deterministic kernel gives the same result on both devices.
+
+    Inputs the functional refuses are not compared.
+
+    Raises:
+        AssertionError: If the results differ.
+    """  # noqa: DOC502
     with torch.device("cpu"):
         inpt = make()
         if case.refuses(inpt) is not None:
-            pytest.skip("refused input")
+            return
         expected = functional(inpt, **case.kwargs())
     actual = functional(inpt.to("cuda"), **case.kwargs())
     torch.testing.assert_close(actual.cpu(), expected, atol=1e-4, rtol=1e-4)
@@ -289,25 +302,21 @@ def test_kernel_cuda_matches_cpu(
         torch.testing.assert_close(actual.affine.cpu(), expected.affine)
 
 
-@pytest.mark.only_device("cpu")
-@pytest.mark.parametrize(
-    ("functional", "cls"),
-    [pytest.param(f, c, id=f"{f.__name__}-{c.__name__}") for f, c in REGISTERED],
-)
-def test_kernel_signature_matches_functional(
+def check_kernel_signature_matches_functional(
     functional: Callable[..., Any], cls: type
 ) -> None:
-    """A kernel's parameters after the input appear on its functional, in order.
+    """Check that a kernel's parameters after the input are its functional's.
 
     As torchvision's ``check_functional_kernel_signature_match``, with two
     exceptions: ``**kwargs`` on a kernel absorbs image-only parameters such
     as ``interpolation``, and a kernel parameter without a default always
     receives the functional's value.
-    """
+
+    Raises:
+        AssertionError: If a parameter is missing or differs.
+    """  # noqa: DOC502
     registry = _KERNEL_REGISTRY.get(functional) or _TV_KERNEL_REGISTRY[functional]
     kernel = inspect.unwrap(registry[cls])
-    if kernel.__module__.startswith("torchvision."):
-        pytest.skip("torchvision's own kernel")
     functional_params = iter(
         list(inspect.signature(functional).parameters.values())[1:]
     )
@@ -319,6 +328,59 @@ def test_kernel_signature_matches_functional(
         assert fp.kind == kp.kind, f"`{kp.name}` differs in kind"
         if kp.default is not inspect.Parameter.empty:
             assert fp.default == kp.default, f"`{kp.name}` defaults differ"
+
+
+def check_functional_rejects_unsupported_type(
+    functional: Callable[..., Any], inpt: Any, case: FunctionalCase
+) -> None:
+    """Check that a functional raises for a type it has no kernel for.
+
+    Raises:
+        AssertionError: If no :class:`TypeError` naming the type is raised.
+    """
+    try:
+        functional(inpt, **case.kwargs())
+    except TypeError as error:
+        message = str(error)
+    else:
+        msg = f"{functional.__name__} accepted a {type(inpt).__name__}"
+        raise AssertionError(msg)
+    assert type(inpt).__name__ in message, message
+
+
+@pytest.mark.parametrize(("functional", "cls", "make"), _kernel_params())
+def test_kernel_conventions(
+    functional: Callable[..., Any], cls: type, make: Callable[[], Any]
+) -> None:
+    check_kernel_conventions(functional, make(), CASES[functional])
+
+
+@pytest.mark.only_device("cuda")
+@pytest.mark.parametrize(
+    ("functional", "cls", "make"), _kernel_params(lambda f: not CASES[f].random)
+)
+def test_kernel_cuda_matches_cpu(
+    functional: Callable[..., Any], cls: type, make: Callable[[], Any]
+) -> None:
+    case = CASES[functional]
+    with torch.device("cpu"):
+        if case.refuses(make()) is not None:
+            pytest.skip("refused input")
+    check_kernel_cuda_matches_cpu(functional, make, case)
+
+
+@pytest.mark.only_device("cpu")
+@pytest.mark.parametrize(
+    ("functional", "cls"),
+    [pytest.param(f, c, id=f"{f.__name__}-{c.__name__}") for f, c in REGISTERED],
+)
+def test_kernel_signature_matches_functional(
+    functional: Callable[..., Any], cls: type
+) -> None:
+    registry = _KERNEL_REGISTRY.get(functional) or _TV_KERNEL_REGISTRY[functional]
+    if inspect.unwrap(registry[cls]).__module__.startswith("torchvision."):
+        pytest.skip("torchvision's own kernel")
+    check_kernel_signature_matches_functional(functional, cls)
 
 
 _UNSUPPORTED = [
@@ -335,8 +397,7 @@ def test_functional_rejects_unsupported_types(
     functional: Callable[..., Any], cls: type
 ) -> None:
     inpt = torch.rand(8, 3) if cls is Tensor else next(iter(INPUTS[cls].values()))()
-    with pytest.raises(TypeError, match=cls.__name__):
-        functional(inpt, **CASES[functional].kwargs())
+    check_functional_rejects_unsupported_type(functional, inpt, CASES[functional])
 
 
 # ---------------------------------------------------------------------------
@@ -519,16 +580,25 @@ _AGREEMENT = [
 ]
 
 
+def check_kernel_agrees_on_the_motion(
+    motion: Motion, inpt: Any, check: Callable[[Motion, Any], None]
+) -> None:
+    """Check that the kernel for ``type(inpt)`` moves it as the motion says.
+
+    Raises:
+        AssertionError: If the moved input is not where the motion puts it.
+    """  # noqa: DOC502
+    if (refusal := motion.refuses(inpt)) is not None:
+        _expect_refusal(lambda: motion(inpt), refusal)
+        return
+    check(motion, inpt)
+
+
 @pytest.mark.parametrize(("name", "cls", "make"), _AGREEMENT)
 def test_kernels_agree_on_the_motion(
     name: str, cls: type, make: Callable[[], Any]
 ) -> None:
-    motion, inpt = MOTIONS[name], make()
-    if (refusal := motion.refuses(inpt)) is not None:
-        with pytest.raises(refusal):
-            motion(inpt)
-        return
-    AGREEMENT_CHECKS[cls](motion, inpt)
+    check_kernel_agrees_on_the_motion(MOTIONS[name], make(), AGREEMENT_CHECKS[cls])
 
 
 # ---------------------------------------------------------------------------
