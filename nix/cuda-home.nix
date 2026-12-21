@@ -9,6 +9,7 @@ symlinkJoin {
     pythonSet.nvidia-cuda-crt
     pythonSet.nvidia-cuda-nvcc
     pythonSet.nvidia-cuda-runtime
+    pythonSet.nvidia-curand
     pythonSet.nvidia-nvvm
   ];
 }
