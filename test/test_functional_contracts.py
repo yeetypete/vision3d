@@ -35,6 +35,7 @@ import pytest
 import torch
 from common_utils import (
     VISION3D_TYPES,
+    kernels_registered_from_outside,
     make_bounding_boxes_3d,
     make_camera_images,
     make_camera_intrinsics,
@@ -61,7 +62,9 @@ from vision3d.tensors import (
 from vision3d.transforms import functional as F
 from vision3d.transforms.functional._registry import _KERNEL_REGISTRY
 
-REGISTERED = registered_kernels()
+# Only vision3d's kernels: a package that registers kernels from outside does
+# not change what this file checks. See test_kernels_from_outside_are_not_listed.
+REGISTERED = registered_kernels("vision3d")
 _REGISTERED_SET = set(REGISTERED)
 
 
@@ -377,17 +380,15 @@ def test_kernel_cuda_matches_cpu(
 def test_kernel_signature_matches_functional(
     functional: Callable[..., Any], cls: type
 ) -> None:
-    registry = _KERNEL_REGISTRY.get(functional) or _TV_KERNEL_REGISTRY[functional]
-    if inspect.unwrap(registry[cls]).__module__.startswith("torchvision."):
-        pytest.skip("torchvision's own kernel")
     check_kernel_signature_matches_functional(functional, cls)
 
 
 _UNSUPPORTED = [
     pytest.param(f, cls, id=f"{f.__name__}-{cls.__name__}")
-    for f, kernels in _KERNEL_REGISTRY.items()
+    # torchvision's functionals pass unsupported types through.
+    for f in dict.fromkeys(f for f, _ in REGISTERED if f in _KERNEL_REGISTRY)
     for cls in (*VISION3D_TYPES, Tensor)
-    if not any(issubclass(cls, k) for k in kernels)
+    if not any(issubclass(cls, k) for k in _KERNEL_REGISTRY[f])
 ]
 
 
@@ -637,3 +638,11 @@ def test_every_geometric_functional_has_a_motion() -> None:
     covered = {m.functional for m in MOTIONS.values()} | set(NOT_MOTIONS)
     missing = sorted(f.__name__ for f in geometric - covered)
     assert not missing, f"add a Motion to MOTIONS for: {missing}"
+
+
+@pytest.mark.only_device("cpu")
+def test_kernels_from_outside_are_not_listed() -> None:
+    """The tables above stay complete when another package registers kernels."""
+    with kernels_registered_from_outside() as pairs:
+        assert registered_kernels("vision3d") == REGISTERED
+        assert registered_kernels("common_utils") == pairs

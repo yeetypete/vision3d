@@ -1,16 +1,20 @@
+import contextlib
+import inspect
 import math
 import pickle
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from typing import Any
 
 import torch
 from torch.utils._pytree import tree_flatten
+from torchvision.transforms.v2 import functional as TVF
 
 # Private, but the only way to list the kernels vision3d adds to torchvision's
 # functionals.
 from torchvision.transforms.v2.functional._utils import (
     _KERNEL_REGISTRY as _TV_KERNEL_REGISTRY,
 )
+from torchvision.tv_tensors import TVTensor
 
 from vision3d.ops._rotation import _euler_to_quaternion, _quaternion_canonical
 from vision3d.tensors import (
@@ -23,7 +27,8 @@ from vision3d.tensors import (
     PointCloud3D,
 )
 from vision3d.transforms import Transform
-from vision3d.transforms.functional._registry import _KERNEL_REGISTRY
+from vision3d.transforms import functional as F
+from vision3d.transforms.functional._registry import _KERNEL_REGISTRY, register_kernel
 
 VISION3D_TYPES: tuple[type, ...] = (
     PointCloud3D,
@@ -41,20 +46,74 @@ AXIS_ALIGNED_BOX_FORMATS = [
 ]
 
 
-def registered_kernels() -> list[tuple[Callable[..., Any], type]]:
-    """List the ``(functional, type)`` pairs that have a vision3d kernel.
+def registered_kernels(
+    module: str = "vision3d",
+) -> list[tuple[Callable[..., Any], type]]:
+    """List the ``(functional, type)`` pairs whose kernel ``module`` defines.
+
+    Kernels are matched by the module that defines them, not by functional or
+    type, so kernels that another package registers on vision3d's or
+    torchvision's functionals are left out.
+
+    Args:
+        module: Name of a package or module.
 
     Returns:
-        The pairs, vision3d's own functionals first, then torchvision's.
+        The pairs, those on vision3d's functionals first, then torchvision's.
     """
-    pairs = [(f, t) for f, kernels in _KERNEL_REGISTRY.items() for t in kernels]
-    pairs += [
+
+    def defined_in_module(kernel: Callable[..., Any]) -> bool:
+        name = inspect.unwrap(kernel).__module__
+        return name == module or name.startswith(f"{module}.")
+
+    return [
         (f, t)
-        for f, kernels in _TV_KERNEL_REGISTRY.items()
-        for t in kernels
-        if t in VISION3D_TYPES
+        for registry in (_KERNEL_REGISTRY, _TV_KERNEL_REGISTRY)
+        for f, kernels in registry.items()
+        for t, kernel in kernels.items()
+        if defined_in_module(kernel)
     ]
-    return pairs
+
+
+class _OutsideType(TVTensor):
+    pass
+
+
+def _outside_functional(inpt: Any) -> Any:
+    return inpt
+
+
+def _outside_kernel(inpt: Any, **kwargs: Any) -> Any:
+    return inpt
+
+
+@contextlib.contextmanager
+def kernels_registered_from_outside() -> Generator[
+    list[tuple[Callable[..., Any], type]]
+]:
+    """Register kernels as a package outside vision3d does, and remove them on exit.
+
+    The kernels are defined in this module: a type of its own on a vision3d and
+    a torchvision functional, and a functional of its own for a vision3d type.
+
+    Yields:
+        The ``(functional, type)`` pairs registered.
+    """
+    registries = (_KERNEL_REGISTRY, _TV_KERNEL_REGISTRY)
+    saved = [{f: dict(kernels) for f, kernels in r.items()} for r in registries]
+    registrations = [
+        (register_kernel, F.rotate_3d, _OutsideType),
+        (register_kernel, _outside_functional, PointCloud3D),
+        (TVF.register_kernel, TVF.horizontal_flip, _OutsideType),
+    ]
+    try:
+        for register, functional, cls in registrations:
+            register(functional, cls)(_outside_kernel)
+        yield [(functional, cls) for _, functional, cls in registrations]
+    finally:
+        for registry, snapshot in zip(registries, saved, strict=True):
+            registry.clear()
+            registry.update(snapshot)
 
 
 def make_bounding_boxes_3d(
