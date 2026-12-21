@@ -24,6 +24,7 @@ import pickle
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from unittest import mock
 
 import pytest
 import torch
@@ -209,29 +210,27 @@ def _assert_same(actual: Any, expected: Any) -> None:
                 assert getattr(a, name) == value, f"`{name}` differs"
 
 
-_ALL = pytest.mark.parametrize("name", CASES)
-_RANDOM_APPLY = pytest.mark.parametrize(
-    "name", [name for name, case in CASES.items() if case.random_apply]
-)
+def check_transform_conventions(case: TransformCase) -> None:
+    """Check the output's structure and types, and pass-through.
 
-
-@_ALL
-def test_transform_conventions(name: str) -> None:
-    case = CASES[name]
+    Raises:
+        AssertionError: If a convention is broken.
+    """  # noqa: DOC502
     # check_transform expects labels to pass through.
     kwargs: dict[str, Any] = {"labels_getter": None} if case.filters_labels else {}
     check_transform(case.build(**kwargs), case.sample())
 
 
-@_ALL
-def test_transform_reaches_every_kernel(
-    monkeypatch: pytest.MonkeyPatch, name: str
-) -> None:
-    """Every type with a kernel for the transform's functionals gets it called.
+def check_transform_reaches_every_kernel(case: TransformCase) -> None:
+    """Check that every type with a kernel for the transform's functionals gets it.
 
     A type missing from ``_transformed_types`` would pass through, so a sample's
     grid could stay in place while its points move.
-    """
+
+    Raises:
+        AssertionError: If a kernel is not called, or one is called that
+            vision3d does not register.
+    """  # noqa: DOC502
     called: set[tuple[Callable[..., Any], type]] = set()
     call_kernel = T.Transform._call_kernel
 
@@ -245,28 +244,35 @@ def test_transform_reaches_every_kernel(
         called.add((functional, type(inpt)))
         return call_kernel(self, functional, inpt, *args, **kwargs)
 
-    monkeypatch.setattr(T.Transform, "_call_kernel", record)
-    case = CASES[name]
-    case.build()(case.sample())
+    with mock.patch.object(T.Transform, "_call_kernel", record):
+        case.build()(case.sample())
 
     functionals = {functional for functional, _ in called}
     assert bool(functionals) != case.calls_no_functional
-    expected = {(f, cls) for f, cls in registered_kernels() if f in functionals}
+    expected = {
+        (f, cls) for f, cls in registered_kernels("vision3d") if f in functionals
+    }
     assert called == expected
 
 
-@_ALL
-def test_transform_does_not_modify_input(name: str) -> None:
-    case = CASES[name]
+def check_transform_does_not_modify_input(case: TransformCase) -> None:
+    """Check that the transform leaves its input sample as it was.
+
+    Raises:
+        AssertionError: If the input changed.
+    """  # noqa: DOC502
     sample = case.sample()
     before = copy.deepcopy(sample)
     case.build()(sample)
     _assert_same(sample, before)
 
 
-@_ALL
-def test_transform_is_reproducible(name: str) -> None:
-    case = CASES[name]
+def check_transform_is_reproducible(case: TransformCase) -> None:
+    """Check that a seed fixes the output, also for a pickled copy.
+
+    Raises:
+        AssertionError: If two runs with the same seed differ.
+    """  # noqa: DOC502
     transform, sample = case.build(p=0.5), case.sample()
     restored = pickle.loads(pickle.dumps(transform))
     for seed in range(4):
@@ -276,17 +282,27 @@ def test_transform_is_reproducible(name: str) -> None:
         _assert_same(restored(sample), expected)
 
 
-@_RANDOM_APPLY
-def test_transform_p_zero_is_identity(name: str) -> None:
-    case = CASES[name]
+def check_transform_p_zero_is_identity(case: TransformCase) -> None:
+    """Check that ``p=0`` returns the input.
+
+    Raises:
+        AssertionError: If the output differs from the input.
+    """  # noqa: DOC502
     sample = case.sample()
     _assert_same(case.build(p=0.0)(sample), sample)
 
 
-@_ALL
-@pytest.mark.parametrize("empty", ["points", "boxes", "both"])
-def test_transform_accepts_empty_inputs(name: str, empty: str) -> None:
-    case = CASES[name]
+def check_transform_accepts_empty_inputs(case: TransformCase, empty: str) -> None:
+    """Check that a sample without points, without boxes, or without both works.
+
+    Args:
+        case: The transform.
+        empty: ``"points"``, ``"boxes"`` or ``"both"``.
+
+    Raises:
+        AssertionError: If the output's structure or types differ, or an
+            emptied tensor is no longer empty.
+    """  # noqa: DOC502
     sample = case.sample()
     if empty != "boxes":
         sample["points"] = PointCloud3D(sample["points"].as_subclass(Tensor)[:0])
@@ -306,6 +322,81 @@ def test_transform_accepts_empty_inputs(name: str, empty: str) -> None:
         assert len(out["boxes"]) == len(out["labels"]) == 0
 
 
+def check_transform_refuses_invalid_config(
+    case: TransformCase, kwargs: dict[str, Any]
+) -> None:
+    """Check that the constructor refuses ``kwargs`` and names the argument.
+
+    Raises:
+        AssertionError: If the transform is built, or the error does not name
+            one of the arguments.
+    """
+    # A misspelled argument would raise a TypeError too.
+    assert kwargs.keys() <= inspect.signature(case.cls).parameters.keys()
+    try:
+        case.build(**kwargs)
+    except (ValueError, TypeError) as error:
+        message = str(error)
+    else:
+        msg = f"{case.cls.__name__} accepted {kwargs}"
+        raise AssertionError(msg)
+    assert any(name in message for name in kwargs), message
+
+
+def check_transform_refuses_invalid_p(case: TransformCase, p: float) -> None:
+    """Check that a probability outside ``[0, 1]`` is refused.
+
+    Raises:
+        AssertionError: If the transform is built, or the error does not name
+            ``p``.
+    """
+    try:
+        case.build(p=p)
+    except ValueError as error:
+        message = str(error)
+    else:
+        msg = f"{case.cls.__name__} accepted p={p}"
+        raise AssertionError(msg)
+    assert "`p`" in message, message
+
+
+_ALL = pytest.mark.parametrize("name", CASES)
+_RANDOM_APPLY = pytest.mark.parametrize(
+    "name", [name for name, case in CASES.items() if case.random_apply]
+)
+
+
+@_ALL
+def test_transform_conventions(name: str) -> None:
+    check_transform_conventions(CASES[name])
+
+
+@_ALL
+def test_transform_reaches_every_kernel(name: str) -> None:
+    check_transform_reaches_every_kernel(CASES[name])
+
+
+@_ALL
+def test_transform_does_not_modify_input(name: str) -> None:
+    check_transform_does_not_modify_input(CASES[name])
+
+
+@_ALL
+def test_transform_is_reproducible(name: str) -> None:
+    check_transform_is_reproducible(CASES[name])
+
+
+@_RANDOM_APPLY
+def test_transform_p_zero_is_identity(name: str) -> None:
+    check_transform_p_zero_is_identity(CASES[name])
+
+
+@_ALL
+@pytest.mark.parametrize("empty", ["points", "boxes", "both"])
+def test_transform_accepts_empty_inputs(name: str, empty: str) -> None:
+    check_transform_accepts_empty_inputs(CASES[name], empty)
+
+
 @pytest.mark.only_device("cpu")
 @pytest.mark.parametrize(
     ("name", "kwargs"),
@@ -316,19 +407,14 @@ def test_transform_accepts_empty_inputs(name: str, empty: str) -> None:
     ],
 )
 def test_transform_refuses_invalid_config(name: str, kwargs: dict[str, Any]) -> None:
-    case = CASES[name]
-    # A misspelled argument would raise a TypeError too.
-    assert kwargs.keys() <= inspect.signature(case.cls).parameters.keys()
-    with pytest.raises((ValueError, TypeError), match="|".join(kwargs)):
-        case.build(**kwargs)
+    check_transform_refuses_invalid_config(CASES[name], kwargs)
 
 
 @pytest.mark.only_device("cpu")
 @_RANDOM_APPLY
 @pytest.mark.parametrize("p", [-0.1, 1.1])
 def test_transform_refuses_invalid_p(name: str, p: float) -> None:
-    with pytest.raises(ValueError, match="`p`"):
-        CASES[name].build(p=p)
+    check_transform_refuses_invalid_p(CASES[name], p)
 
 
 @pytest.mark.only_device("cpu")
