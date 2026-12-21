@@ -31,6 +31,7 @@ import torch
 from common_utils import (
     VISION3D_TYPES,
     check_transform,
+    kernels_registered_from_outside,
     make_fusion_sample,
     make_grid_mask_3d,
     registered_kernels,
@@ -429,3 +430,11 @@ def test_sample_has_every_vision3d_type() -> None:
     types = {type(value) for value in CASES["PointShuffle"].sample().values()}
     missing = sorted(cls.__name__ for cls in set(VISION3D_TYPES) - types)
     assert not missing, f"add to TransformCase.sample: {missing}"
+
+
+@pytest.mark.only_device("cpu")
+def test_kernels_from_outside_change_no_transform_check() -> None:
+    """A kernel another package registers is not expected of vision3d's transforms."""
+    with kernels_registered_from_outside():
+        for case in CASES.values():
+            check_transform_reaches_every_kernel(case)
