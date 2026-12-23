@@ -86,8 +86,9 @@ class PointSample(Transform):
     as :class:`~vision3d.transforms.ClosePointFilter`,
     :class:`~vision3d.transforms.ObjectPointsSample`,
     :class:`~vision3d.transforms.RandomLidarSectorDrop`, and
-    :class:`~vision3d.transforms.RangeFilter3D`. Otherwise the point cloud
-    ends up with fewer than ``n`` points.
+    :class:`~vision3d.transforms.RangeFilter3D`, unless another
+    ``PointSample`` is applied after them. Otherwise the point cloud ends up
+    with fewer than ``n`` points.
 
     Args:
         n: Target number of points.

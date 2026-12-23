@@ -75,6 +75,19 @@ _VALID: dict[str, Callable[[], Any]] = {
         RandomModalityDrop(),
         PointSample(n=10),
     ],
+    "point_sample_again_after_point_removal": lambda: [
+        PointSample(n=100),
+        RandomLidarSectorDrop(),
+        PointSample(n=10),
+    ],
+    "point_sample_again_in_compose": lambda: [
+        PointSample(n=100),
+        tv_v2.Compose([RandomLidarSectorDrop(), PointSample(n=10)]),
+    ],
+    "point_sample_again_after_compose": lambda: [
+        tv_v2.Compose([PointSample(n=100), RandomLidarSectorDrop()]),
+        PointSample(n=10),
+    ],
     "nested_copy_paste_first": lambda: [
         tv_v2.RandomApply([_copy_paste()]),
         RandomRotate3D(),
@@ -113,6 +126,11 @@ _INVALID: dict[str, Callable[[], Any]] = {
     "translate_before_sector_drop": lambda: [
         RandomTranslate3D(),
         RandomLidarSectorDrop(),
+    ],
+    "point_sample_again_maybe": lambda: [
+        PointSample(n=100),
+        RandomLidarSectorDrop(),
+        tv_v2.RandomApply([PointSample(n=10)]),
     ],
     "nested_compose": lambda: [
         tv_v2.Compose([RandomTranslate3D()]),
