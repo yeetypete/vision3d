@@ -67,7 +67,6 @@ _VALID: dict[str, Callable[[], Any]] = {
         RandomRotate3D(),
         _range_filter(),
     ],
-    # RandomModalityDrop removes every point or none, so either order works.
     "point_sample_before_modality_drop": lambda: [
         PointSample(n=10),
         RandomModalityDrop(),
@@ -174,11 +173,7 @@ class TestPointSampleOrder:
     @pytest.mark.parametrize("name", sorted(_REMOVES_POINTS))
     def test_before_point_removal(self, name: str) -> None:
         with pytest.raises(
-            ValueError,
-            match=(
-                rf"^{name} must run before PointSample: it can remove points, "
-                r"so the point cloud would end up with fewer than the n points"
-            ),
+            ValueError, match=rf"^{name} must run before PointSample: it can remove"
         ):
             check_transform_order([PointSample(n=10), _REMOVES_POINTS[name]()])
 

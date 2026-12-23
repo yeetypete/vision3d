@@ -86,9 +86,8 @@ _ORDER_RULES: tuple[_OrderRule, ...] = (
             "it can move points or boxes out of the range that RangeFilter3D keeps"
         ),
     ),
-    # RandomModalityDrop is left out. It removes every point or none, and
-    # PointSample returns an empty point cloud empty, so either order gives
-    # the same result.
+    # RandomModalityDrop is left out: it removes every point or none, and
+    # PointSample keeps an empty point cloud empty.
     _OrderRule(
         before=(
             ClosePointFilter,
@@ -98,8 +97,8 @@ _ORDER_RULES: tuple[_OrderRule, ...] = (
         ),
         after=(PointSample,),
         reason=(
-            "it can remove points, so the point cloud would end up with fewer "
-            "than the n points that PointSample returns"
+            "it can remove points, leaving fewer than the n points that "
+            "PointSample returns"
         ),
     ),
 )
@@ -205,8 +204,8 @@ def check_transform_order(
     :class:`~vision3d.transforms.CopyPaste3D` must run first,
     :class:`~vision3d.transforms.ObjectMinPointsFilter` must run before
     :class:`~vision3d.transforms.RandomModalityDrop`, and
-    :class:`~vision3d.transforms.PointSample` must run after the transforms
-    that remove points, such as :class:`~vision3d.transforms.RangeFilter3D`.
+    :class:`~vision3d.transforms.PointSample` must run after transforms that
+    remove points, such as :class:`~vision3d.transforms.RangeFilter3D`.
     The composition transforms in :mod:`vision3d.transforms.v2` run this check
     on construction. Call it directly to check a pipeline built another way,
     such as a :class:`torch.nn.Sequential` or a list of transforms applied in
