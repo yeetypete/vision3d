@@ -35,12 +35,17 @@ def _range_filter() -> RangeFilter3D:
     return RangeFilter3D(point_cloud_range=(-50, -50, -5, 50, 50, 3))
 
 
-#: Transforms that remove points, keyed by class name.
-_REMOVES_POINTS: dict[str, Callable[[], Any]] = {
+#: Filters that remove points, keyed by class name.
+_FILTERS: dict[str, Callable[[], Any]] = {
     "ClosePointFilter": ClosePointFilter,
+    "RangeFilter3D": _range_filter,
+}
+
+#: Dropout transforms, which simulate missing returns, keyed by class name.
+_DROPOUTS: dict[str, Callable[[], Any]] = {
     "ObjectPointsSample": lambda: ObjectPointsSample(keep=1),
     "RandomLidarSectorDrop": RandomLidarSectorDrop,
-    "RangeFilter3D": _range_filter,
+    "RandomModalityDrop": RandomModalityDrop,
 }
 
 
@@ -67,25 +72,17 @@ _VALID: dict[str, Callable[[], Any]] = {
         RandomRotate3D(),
         _range_filter(),
     ],
-    "point_sample_before_modality_drop": lambda: [
-        PointSample(n=10),
-        RandomModalityDrop(),
-    ],
-    "point_sample_after_modality_drop": lambda: [
-        RandomModalityDrop(),
-        PointSample(n=10),
-    ],
-    "point_sample_again_after_point_removal": lambda: [
+    "point_sample_again_after_filter": lambda: [
         PointSample(n=100),
-        RandomLidarSectorDrop(),
+        _range_filter(),
         PointSample(n=10),
     ],
     "point_sample_again_in_compose": lambda: [
         PointSample(n=100),
-        tv_v2.Compose([RandomLidarSectorDrop(), PointSample(n=10)]),
+        tv_v2.Compose([_range_filter(), PointSample(n=10)]),
     ],
     "point_sample_again_after_compose": lambda: [
-        tv_v2.Compose([PointSample(n=100), RandomLidarSectorDrop()]),
+        tv_v2.Compose([PointSample(n=100), _range_filter()]),
         PointSample(n=10),
     ],
     "nested_copy_paste_first": lambda: [
@@ -129,7 +126,7 @@ _INVALID: dict[str, Callable[[], Any]] = {
     ],
     "point_sample_again_maybe": lambda: [
         PointSample(n=100),
-        RandomLidarSectorDrop(),
+        _range_filter(),
         tv_v2.RandomApply([PointSample(n=10)]),
     ],
     "nested_compose": lambda: [
@@ -184,16 +181,24 @@ class TestCheckTransformOrder:
 
 
 class TestPointSampleOrder:
-    @pytest.mark.parametrize("name", sorted(_REMOVES_POINTS))
-    def test_after_point_removal(self, name: str) -> None:
-        check_transform_order([_REMOVES_POINTS[name](), PointSample(n=10)])
+    @pytest.mark.parametrize("name", sorted(_FILTERS))
+    def test_after_filter(self, name: str) -> None:
+        check_transform_order([_FILTERS[name](), PointSample(n=10)])
 
-    @pytest.mark.parametrize("name", sorted(_REMOVES_POINTS))
-    def test_before_point_removal(self, name: str) -> None:
+    @pytest.mark.parametrize("name", sorted(_FILTERS))
+    def test_before_filter(self, name: str) -> None:
         with pytest.raises(
             ValueError, match=rf"^{name} must run before PointSample: it can remove"
         ):
-            check_transform_order([PointSample(n=10), _REMOVES_POINTS[name]()])
+            check_transform_order([PointSample(n=10), _FILTERS[name]()])
+
+    @pytest.mark.parametrize("name", sorted(_DROPOUTS))
+    def test_after_dropout(self, name: str) -> None:
+        check_transform_order([_DROPOUTS[name](), PointSample(n=10)])
+
+    @pytest.mark.parametrize("name", sorted(_DROPOUTS))
+    def test_before_dropout(self, name: str) -> None:
+        check_transform_order([PointSample(n=10), _DROPOUTS[name]()])
 
 
 class TestOrderRules:

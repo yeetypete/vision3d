@@ -82,13 +82,16 @@ class PointSample(Transform):
     ``n``. Each point cloud in the sample is sampled independently, so clouds
     of different sizes are supported. An empty point cloud is returned empty (``[0, C]``).
 
-    This transform must be applied after transforms that remove points, such
-    as :class:`~vision3d.transforms.ClosePointFilter`,
-    :class:`~vision3d.transforms.ObjectPointsSample`,
-    :class:`~vision3d.transforms.RandomLidarSectorDrop`, and
+    This transform must be applied after
+    :class:`~vision3d.transforms.ClosePointFilter` and
     :class:`~vision3d.transforms.RangeFilter3D`, unless another
     ``PointSample`` is applied after them. Otherwise the point cloud ends up
-    with fewer than ``n`` points.
+    with fewer than ``n`` points. Dropout transforms, such as
+    :class:`~vision3d.transforms.RandomModalityDrop`,
+    :class:`~vision3d.transforms.RandomLidarSectorDrop`, and
+    :class:`~vision3d.transforms.ObjectPointsSample`, can be applied after
+    it: they simulate missing returns, and sampling first keeps the point
+    density that the sample would have without the dropout.
 
     Args:
         n: Target number of points.
