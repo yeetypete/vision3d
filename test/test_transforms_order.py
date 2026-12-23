@@ -12,7 +12,9 @@ from vision3d.transforms import (
     ClosePointFilter,
     CopyPaste3D,
     ObjectMinPointsFilter,
+    ObjectPointsSample,
     PointJitter,
+    PointSample,
     RandomFlip3D,
     RandomLidarSectorDrop,
     RandomModalityDrop,
@@ -31,6 +33,15 @@ def _copy_paste() -> CopyPaste3D:
 
 def _range_filter() -> RangeFilter3D:
     return RangeFilter3D(point_cloud_range=(-50, -50, -5, 50, 50, 3))
+
+
+#: Transforms that remove points, keyed by class name.
+_REMOVES_POINTS: dict[str, Callable[[], Any]] = {
+    "ClosePointFilter": ClosePointFilter,
+    "ObjectPointsSample": lambda: ObjectPointsSample(keep=1),
+    "RandomLidarSectorDrop": RandomLidarSectorDrop,
+    "RangeFilter3D": _range_filter,
+}
 
 
 #: Pipelines in a valid order.
@@ -55,6 +66,15 @@ _VALID: dict[str, Callable[[], Any]] = {
         RandomFlip3D(),
         RandomRotate3D(),
         _range_filter(),
+    ],
+    # RandomModalityDrop removes every point or none, so either order works.
+    "point_sample_before_modality_drop": lambda: [
+        PointSample(n=10),
+        RandomModalityDrop(),
+    ],
+    "point_sample_after_modality_drop": lambda: [
+        RandomModalityDrop(),
+        PointSample(n=10),
     ],
     "nested_copy_paste_first": lambda: [
         tv_v2.RandomApply([_copy_paste()]),
@@ -144,6 +164,23 @@ class TestCheckTransformOrder:
             match=r"^CopyPaste3D must run first: ",
         ):
             check_transform_order([PointJitter(), _copy_paste()])
+
+
+class TestPointSampleOrder:
+    @pytest.mark.parametrize("name", sorted(_REMOVES_POINTS))
+    def test_after_point_removal(self, name: str) -> None:
+        check_transform_order([_REMOVES_POINTS[name](), PointSample(n=10)])
+
+    @pytest.mark.parametrize("name", sorted(_REMOVES_POINTS))
+    def test_before_point_removal(self, name: str) -> None:
+        with pytest.raises(
+            ValueError,
+            match=(
+                rf"^{name} must run before PointSample: it can remove points, "
+                r"so the point cloud would end up with fewer than the n points"
+            ),
+        ):
+            check_transform_order([PointSample(n=10), _REMOVES_POINTS[name]()])
 
 
 class TestOrderRules:

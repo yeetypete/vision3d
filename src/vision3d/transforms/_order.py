@@ -10,7 +10,7 @@ from ._copy_paste_3d import CopyPaste3D
 from ._dropout import RandomLidarSectorDrop, RandomModalityDrop
 from ._geometry import RandomFlip3D, RandomRotate3D, RandomScale3D, RandomTranslate3D
 from ._object_min_points_filter import ObjectMinPointsFilter
-from ._point_cloud import ClosePointFilter, PointJitter
+from ._point_cloud import ClosePointFilter, ObjectPointsSample, PointJitter, PointSample
 from ._range_filter import RangeFilter3D
 
 _Transform = Callable[..., Any]
@@ -84,6 +84,22 @@ _ORDER_RULES: tuple[_OrderRule, ...] = (
         after=(RangeFilter3D,),
         reason=(
             "it can move points or boxes out of the range that RangeFilter3D keeps"
+        ),
+    ),
+    # RandomModalityDrop is left out. It removes every point or none, and
+    # PointSample returns an empty point cloud empty, so either order gives
+    # the same result.
+    _OrderRule(
+        before=(
+            ClosePointFilter,
+            ObjectPointsSample,
+            RandomLidarSectorDrop,
+            RangeFilter3D,
+        ),
+        after=(PointSample,),
+        reason=(
+            "it can remove points, so the point cloud would end up with fewer "
+            "than the n points that PointSample returns"
         ),
     ),
 )
@@ -186,13 +202,15 @@ def check_transform_order(
     """Check that transforms run in an order that keeps the sample consistent.
 
     Some vision3d transforms must run before others. For example,
-    :class:`~vision3d.transforms.CopyPaste3D` must run first, and
+    :class:`~vision3d.transforms.CopyPaste3D` must run first,
     :class:`~vision3d.transforms.ObjectMinPointsFilter` must run before
-    :class:`~vision3d.transforms.RandomModalityDrop`. The composition
-    transforms in :mod:`vision3d.transforms.v2` run this check on
-    construction. Call it directly to check a pipeline built another way, such
-    as a :class:`torch.nn.Sequential` or a list of transforms applied in a
-    loop.
+    :class:`~vision3d.transforms.RandomModalityDrop`, and
+    :class:`~vision3d.transforms.PointSample` must run after the transforms
+    that remove points, such as :class:`~vision3d.transforms.RangeFilter3D`.
+    The composition transforms in :mod:`vision3d.transforms.v2` run this check
+    on construction. Call it directly to check a pipeline built another way,
+    such as a :class:`torch.nn.Sequential` or a list of transforms applied in
+    a loop.
 
     The check includes transforms nested inside composition transforms.
 
