@@ -12,7 +12,9 @@ from vision3d.transforms import (
     ClosePointFilter,
     CopyPaste3D,
     ObjectMinPointsFilter,
+    ObjectPointsSample,
     PointJitter,
+    PointSample,
     RandomFlip3D,
     RandomLidarSectorDrop,
     RandomModalityDrop,
@@ -31,6 +33,20 @@ def _copy_paste() -> CopyPaste3D:
 
 def _range_filter() -> RangeFilter3D:
     return RangeFilter3D(point_cloud_range=(-50, -50, -5, 50, 50, 3))
+
+
+#: Filters that remove points, keyed by class name.
+_FILTERS: dict[str, Callable[[], Any]] = {
+    "ClosePointFilter": ClosePointFilter,
+    "RangeFilter3D": _range_filter,
+}
+
+#: Dropout transforms, which simulate missing returns, keyed by class name.
+_DROPOUTS: dict[str, Callable[[], Any]] = {
+    "ObjectPointsSample": lambda: ObjectPointsSample(keep=1),
+    "RandomLidarSectorDrop": RandomLidarSectorDrop,
+    "RandomModalityDrop": RandomModalityDrop,
+}
 
 
 #: Pipelines in a valid order.
@@ -55,6 +71,19 @@ _VALID: dict[str, Callable[[], Any]] = {
         RandomFlip3D(),
         RandomRotate3D(),
         _range_filter(),
+    ],
+    "point_sample_again_after_filter": lambda: [
+        PointSample(n=100),
+        _range_filter(),
+        PointSample(n=10),
+    ],
+    "point_sample_again_in_compose": lambda: [
+        PointSample(n=100),
+        tv_v2.Compose([_range_filter(), PointSample(n=10)]),
+    ],
+    "point_sample_again_after_compose": lambda: [
+        tv_v2.Compose([PointSample(n=100), _range_filter()]),
+        PointSample(n=10),
     ],
     "nested_copy_paste_first": lambda: [
         tv_v2.RandomApply([_copy_paste()]),
@@ -94,6 +123,11 @@ _INVALID: dict[str, Callable[[], Any]] = {
     "translate_before_sector_drop": lambda: [
         RandomTranslate3D(),
         RandomLidarSectorDrop(),
+    ],
+    "point_sample_again_maybe": lambda: [
+        PointSample(n=100),
+        _range_filter(),
+        tv_v2.RandomApply([PointSample(n=10)]),
     ],
     "nested_compose": lambda: [
         tv_v2.Compose([RandomTranslate3D()]),
@@ -144,6 +178,27 @@ class TestCheckTransformOrder:
             match=r"^CopyPaste3D must run first: ",
         ):
             check_transform_order([PointJitter(), _copy_paste()])
+
+
+class TestPointSampleOrder:
+    @pytest.mark.parametrize("name", sorted(_FILTERS))
+    def test_after_filter(self, name: str) -> None:
+        check_transform_order([_FILTERS[name](), PointSample(n=10)])
+
+    @pytest.mark.parametrize("name", sorted(_FILTERS))
+    def test_before_filter(self, name: str) -> None:
+        with pytest.raises(
+            ValueError, match=rf"^{name} must run before PointSample: it can remove"
+        ):
+            check_transform_order([PointSample(n=10), _FILTERS[name]()])
+
+    @pytest.mark.parametrize("name", sorted(_DROPOUTS))
+    def test_after_dropout(self, name: str) -> None:
+        check_transform_order([_DROPOUTS[name](), PointSample(n=10)])
+
+    @pytest.mark.parametrize("name", sorted(_DROPOUTS))
+    def test_before_dropout(self, name: str) -> None:
+        check_transform_order([PointSample(n=10), _DROPOUTS[name]()])
 
 
 class TestOrderRules:

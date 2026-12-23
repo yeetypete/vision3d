@@ -82,14 +82,35 @@ class PointSample(Transform):
     ``n``. Each point cloud in the sample is sampled independently, so clouds
     of different sizes are supported. An empty point cloud is returned empty (``[0, C]``).
 
+    This transform must be applied after
+    :class:`~vision3d.transforms.ClosePointFilter` and
+    :class:`~vision3d.transforms.RangeFilter3D`, unless another
+    ``PointSample`` is applied after them. Otherwise the point cloud ends up
+    with fewer than ``n`` points. Dropout transforms, such as
+    :class:`~vision3d.transforms.RandomModalityDrop`,
+    :class:`~vision3d.transforms.RandomLidarSectorDrop`, and
+    :class:`~vision3d.transforms.ObjectPointsSample`, can be applied after
+    it: they simulate missing returns, and sampling first keeps the point
+    density that the sample would have without the dropout.
+
     Args:
         n: Target number of points.
+
+    Raises:
+        TypeError: If ``n`` is not an int.
+        ValueError: If ``n`` is not positive.
     """
 
     _transformed_types = (PointCloud3D,)
 
     def __init__(self, n: int) -> None:
         super().__init__()
+        if isinstance(n, bool) or not isinstance(n, int):
+            msg = f"n must be an int, got {type(n).__name__}."
+            raise TypeError(msg)
+        if n <= 0:
+            msg = f"n must be positive, got {n}."
+            raise ValueError(msg)
         self.n = n
 
     @override
