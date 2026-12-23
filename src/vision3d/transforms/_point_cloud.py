@@ -91,12 +91,22 @@ class PointSample(Transform):
 
     Args:
         n: Target number of points.
+
+    Raises:
+        TypeError: If ``n`` is not an int.
+        ValueError: If ``n`` is not positive.
     """
 
     _transformed_types = (PointCloud3D,)
 
     def __init__(self, n: int) -> None:
         super().__init__()
+        if isinstance(n, bool) or not isinstance(n, int):
+            msg = f"n must be an int, got {type(n).__name__}."
+            raise TypeError(msg)
+        if n <= 0:
+            msg = f"n must be positive, got {n}."
+            raise ValueError(msg)
         self.n = n
 
     @override

@@ -3,6 +3,7 @@
 import functools
 import math
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 import torch
@@ -327,6 +328,16 @@ class TestPointSample:
         out = PointSample(n=80)(sample)
         assert out["lidar"].shape[0] == 0
         assert out["radar"].shape[0] == 80
+
+    @pytest.mark.parametrize("n", [0, -5])
+    def test_non_positive_n_raises(self, n: int) -> None:
+        with pytest.raises(ValueError, match="must be positive"):
+            PointSample(n=n)
+
+    @pytest.mark.parametrize("n", [2.5, 10.0, True, "10", None])
+    def test_non_int_n_raises(self, n: Any) -> None:
+        with pytest.raises(TypeError, match="must be an int"):
+            PointSample(n=n)
 
 
 class TestPointSampleUnderDropout:
